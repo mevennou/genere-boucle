@@ -44,9 +44,24 @@ L'altitude ne vient pas d'un service d'altitude, qui recevrait la liste des poin
 
 Le dénivelé ne s'obtient pas en additionnant les différences d'altitude : un modèle de terrain se trompe de quelques mètres à la verticale à chaque point, et cette somme naïve rend deux cent soixante mètres de dénivelé sur dix kilomètres de plat. Une montée n'est donc comptée qu'à partir du moment où elle dépasse trois mètres depuis le dernier point de référence — ce que font les montres. Le prix est borné : au plus trois mètres par versant réel. La pente affichée, elle, se mesure sur cent cinquante mètres, la longueur à laquelle un coureur la ressent, et non sur un pas d'échantillonnage où le bruit la ferait changer de classe tous les vingt-cinq mètres.
 
-La génération des parcours n'est pas touchée : le relief se lit sur le tracé une fois qu'il est trouvé. Le script Python, qui ne dessine pas de graphique, est donc inchangé.
+### Demander du plat, ou du dénivelé
 
-L'interface s'adapte au téléphone : le panneau devient une feuille que l'on replie d'un geste pour dégager la carte, le bouton de génération reste ancré en bas de cette feuille quel que soit le défilement, les commandes de zoom sont placées à l'écart du panneau et dimensionnées pour le pouce, l'échelle et l'attribution remontent au-dessus de la feuille repliée, et le parcours généré replie automatiquement la feuille.
+Le menu « Dénivelé » propose « Le plus plat possible », « Viser un dénivelé précis » (en mètres de D+) et « Le plus de dénivelé possible ». Les tuiles de relief autour du départ sont alors lues une fois, avant la recherche, et le dénivelé de chaque candidat se mesure exactement comme celui du profil affiché : le chiffre qui sert à choisir la boucle est celui que le bilan annonce.
+
+La distance reste la première règle, et la propreté du tracé la deuxième : le dénivelé ne départage que des candidats déjà dans la fenêtre de distance et qui repassent aussi peu par les mêmes voies, à un pour cent près. Quand aucun candidat n'est net, le contrôle géométrique final lui laisse une petite marge : il accepte cent mètres de défaut de plus que le tracé le moins défectueux (2 % de la distance visée au-delà de cinq kilomètres) pour servir une boucle qui monte vraiment, ou qui reste à plat. Le routage est aussi orienté : en mode plat, une arête raide coûte plus cher à l'A\* ; en mode dénivelé, moins cher. Pour une cible, une seconde recherche, tournée vers les pentes ou loin d'elles, est lancée quand la première tombe à moins de 80 % ou à plus de 125 % du dénivelé visé. Quand une boucle plus conforme existe mais repasse par les mêmes rues, le résultat le dit et donne son dénivelé plutôt que de la cacher ou de la servir.
+
+Sans préférence de dénivelé, rien ne change : aucune tuile n'est lue pendant la recherche, et le moteur suit exactement l'algorithme du script Python, qui ignore le relief.
+
+### Autour du parcours
+
+- **Autre boucle** demande la proposition suivante : un rang déterministe, qui écarte les candidats recouvrant à plus de moitié une proposition déjà faite, et qui dit quand il n'en reste plus de vraiment différente.
+- **Partager** fabrique, à la demande seulement, un lien qui recalcule le même parcours (départ, distance, chemins, dénivelé, rang de la proposition). Les réglages voyagent dans le fragment de l'adresse (`#…`), que le navigateur n'envoie à aucun serveur ; il est effacé de la barre d'adresse dès l'ouverture, et les réglages reçus ne remplacent pas ceux du visiteur.
+- **Imprimer** met la carte, le bilan et le profil sur une page, pour qui court sans montre.
+- Le **GPX** porte la distance obtenue, les altitudes de chaque point et une description ; la carte montre le sens de la course et les bornes kilométriques.
+
+L'interface s'adapte au téléphone : le panneau devient une feuille que l'on replie d'un geste pour dégager la carte, le bouton de génération reste ancré en bas de cette feuille quel que soit le défilement, les commandes de la carte sont placées en haut, à l'écart de la feuille, et dimensionnées pour le pouce, l'échelle et l'attribution remontent au-dessus de la feuille repliée, et le parcours généré replie la feuille sur le bilan et ses boutons.
+
+Au clavier et au lecteur d'écran : les résultats de recherche d'adresse sont des boutons, l'avancement et les erreurs sont annoncés, une erreur de saisie s'affiche sous son champ, et le focus rejoint le résultat dès qu'il est prêt.
 
 Navigateur requis : un navigateur à jour, les modules ES dans les workers étant nécessaires.
 
@@ -92,16 +107,16 @@ Elle est trop petite pour porter une boucle de 10 km. `tests/fixtures/brest-oues
 
 ```bash
 npm run fixtures    # rejoue le Python d'origine et enregistre ses sorties
-npm test            # 121 tests
+npm test            # 152 tests
 ```
 
 Les fixtures sont produites en exécutant le vrai code Python, pas une réimplémentation. Le portage JavaScript est ensuite comparé à ces sorties : verdicts de praticabilité sur plusieurs dizaines de milliers de combinaisons de tags, géométrie sphérique sur 2000 tirages, classement des boucles candidates, et distances de bout en bout sur un réseau fabriqué — où les deux versions tombent au mètre près.
 
-Le reste de la batterie couvre la contraction du graphe, la réduction 2-cœur, l'A\* et sa pénalité, la validité du GPX produit, le chargement réel de l'interface, et la conformité du site (aucun CDN, aucun traceur, attribution présente, avertissement affiché avec le résultat).
+Le reste de la batterie couvre la contraction du graphe, la réduction 2-cœur, l'A\* et sa pénalité, la validité du GPX produit, le dénivelé (un mode plat qui monte moins que le mode dénivelé sur un terrain connu, une cible approchée) et les propositions successives, la lecture des saisies (« 4,5 », « cinq », lien de partage abîmé), le chargement réel de l'interface et ses parcours (lien partagé, saisie refusée, résultat, annulation), et la conformité du site (aucun CDN, aucun traceur, politique de sécurité limitée aux services déclarés, attribution présente, avertissement affiché avec le résultat).
 
 ## Vie privée
 
-Aucun point de départ n'est écrit dans le code. Le site ne collecte rien, ne dépose aucun cookie et n'embarque aucune mesure d'audience ; il retient seulement vos réglages dans le stockage local de votre navigateur, effaçables d'un bouton. Voir les [mentions légales](https://mevennou.github.io/genere-boucle/mentions-legales.html) et la revue de conformité `AUDIT-LEGAL.md`.
+Aucun point de départ n'est écrit dans le code. Le site ne collecte rien, ne dépose aucun cookie et n'embarque aucune mesure d'audience ; il retient seulement vos réglages dans le stockage local de votre navigateur, et les données de carte en cache, effaçables d'un bouton. Le lien de partage n'existe que si vous le demandez, et son contenu ne quitte jamais le navigateur. Voir les [mentions légales](https://mevennou.github.io/genere-boucle/mentions-legales.html) et la revue de conformité `AUDIT-LEGAL.md`.
 
 ## Bon usage des serveurs OpenStreetMap
 
