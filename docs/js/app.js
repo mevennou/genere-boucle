@@ -7,7 +7,7 @@ import { svgProfil, legendePentes, indiceEn, positionDe } from "./graphique.js";
 import { ecritGPX, ecritGeoJSON } from "./sortie.js";
 import { distanceHaversine } from "./geo.js";
 import { lisDistance, lisDenivele, formatKm, libelleType, fragmentLien,
-         litFragment } from "./saisie.js";
+         litFragment, messageDenivele } from "./saisie.js";
 
 const $ = (id) => document.getElementById(id);
 // Hors navigateur (tests), ni fenetre ni adresse : tout ce qui s'en sert
@@ -525,13 +525,16 @@ const AIDES_NIVEAU = {
 const AIDES_RELIEF = {
   libre: "Le relief n'entre pas dans le choix. Le profil s'affiche quand même "
        + "avec le résultat.",
-  plat: "Parmi les boucles de la bonne distance, celle qui monte le moins.",
+  plat: "Parmi les boucles de la bonne distance et sans détour inutile, celle "
+      + "qui monte le moins.",
   cible: "Repères : 5 m par km, c'est plat ; 15 m par km, c'est vallonné ; "
        + "30 m par km et plus, ça grimpe.",
-  max: "Parmi les boucles de la bonne distance, celle qui monte le plus.",
+  max: "Parmi les boucles de la bonne distance et sans détour inutile, celle "
+     + "qui monte le plus.",
 };
 const NOTE_RELIEF = " La distance passe avant le dénivelé, qui vient d'un modèle "
-                  + "de terrain précis à quelques mètres près.";
+                  + "de terrain précis à quelques mètres près. Le calcul compare "
+                  + "alors plus de tracés : il prend un peu plus de temps.";
 
 function majAideNiveau() { aideNiveau.textContent = AIDES_NIVEAU[champNiveau.value] || ""; }
 function majRelief() {
@@ -676,15 +679,18 @@ function avance(ligne) {
   } else if (/^4\/5/.test(ligne)) {
     etape = versArrivee ? "Recherche du meilleur parcours…" : "Recherche de la meilleure boucle…";
     part = 0.3; essais = 0;
-  } else if (/^ {2}seconde recherche/.test(ligne)) {
-    etape = "Seconde recherche, pour approcher le dénivelé demandé…"; essais = 0;
+  } else if (/^ {2}recherche complementaire/.test(ligne)) {
+    etape = versArrivee ? "Comparaison avec d'autres parcours, pour le dénivelé demandé…"
+                        : "Comparaison avec d'autres boucles, pour le dénivelé demandé…";
   } else if ((m = /^ {2}essai d'un parcours de ([\d.]+) ?km a faire (\d+) fois/.exec(ligne))) {
     etape = `Pas de boucle unique à cette distance : essai d'une boucle de `
           + `${kmCourt(Number(m[1]))} à faire ${m[2]} fois…`;
     essais = 0;
   } else if (/^ {2}cap /.test(ligne) || /point\(s\) de passage/.test(ligne)) {
     essais++;
-    part = 0.3 + 0.62 * Math.min(1, essais / (versArrivee ? 6 : 16));
+    // Avec un denivele demande, le moteur cherche trois fois.
+    const recherches = parametresCourants && parametresCourants.relief ? 3 : 1;
+    part = 0.3 + 0.62 * Math.min(1, essais / ((versArrivee ? 6 : 16) * recherches));
   } else if (/^5\/5/.test(ligne)) {
     etape = "Dernières vérifications du tracé…"; part = 0.96;
   }
@@ -1214,7 +1220,7 @@ async function afficheRelief(res) {
     html += `<tr><th scope="row">Dénivelé visé</th><td>+${demande.cible} m</td></tr>`;
   }
   html += "</table>";
-  html += bilanObjectif(demande, montee, res.distance);
+  html += messageDenivele(demande, montee, res.cible || res.distance, res.boucle !== false);
 
   zone.innerHTML = html
     + svgProfil(mesure, { titre: `Profil du parcours, ${Math.round(mesure.montee)} m `
@@ -1224,48 +1230,6 @@ async function afficheRelief(res) {
     + legendePentes();
 
   cableSurvol(zone, mesure, res.points);
-}
-
-/** Ce que le denivele obtenu dit de la demande, en une phrase. */
-function bilanObjectif(demande, montee, distance) {
-  if (!demande) return "";
-  if (demande.ignore) {
-    return '<p class="alerte">Le relief de la zone n\'a pas pu être lu pendant le '
-         + "calcul : le dénivelé demandé n'a pas été pris en compte.</p>";
-  }
-  // Le moteur compare ses candidats sur le meme modele de terrain : c'est sa
-  // mesure qui dit si une boucle plus conforme a ete ecartee pour son dessin.
-  const obtenu = typeof demande.obtenu === "number" ? demande.obtenu : montee;
-  const possible = typeof demande.possible === "number" ? demande.possible : obtenu;
-  const ecarteePourSonDessin = (mot) => `Une boucle ${mot} existe ici (${possible} m de `
-    + "dénivelé positif), mais elle repasse par les mêmes rues ou longe son propre "
-    + "tracé : celle-ci est la meilleure des boucles sans ce défaut.";
-  if (demande.mode === "plat") {
-    return possible < obtenu - Math.max(15, obtenu * 0.2)
-      ? `<p class="info-bloc">${ecarteePourSonDessin("plus plate")}</p>`
-      : '<p class="info-bloc">Choisie pour monter le moins possible, à distance égale.</p>';
-  }
-  if (demande.mode === "max") {
-    return possible > obtenu + Math.max(15, obtenu * 0.25)
-      ? `<p class="info-bloc">${ecarteePourSonDessin("plus vallonnée")}</p>`
-      : '<p class="info-bloc">Choisie pour monter le plus possible, à distance égale.</p>';
-  }
-  const ecart = montee - demande.cible;
-  if (Math.abs(ecart) <= Math.max(15, demande.cible * 0.2)) {
-    return `<p class="info-bloc">Proche du dénivelé visé (${ecart >= 0 ? "+" : "−"}`
-         + `${Math.abs(ecart)} m).</p>`;
-  }
-  if (Math.abs(possible - demande.cible) + Math.max(10, demande.cible * 0.1)
-      < Math.abs(obtenu - demande.cible)) {
-    return `<p class="alerte">${ecarteePourSonDessin("plus proche de ta demande")}</p>`;
-  }
-  const parKm = Math.round(montee / (distance / 1000));
-  return '<p class="alerte">Aucune boucle de cette distance n\'approche mieux les '
-       + `${demande.cible} m visés autour de ce départ : la plus proche en fait ${montee} `
-       + `(${parKm} m par km). `
-       + (ecart < 0 ? "Pour davantage, rapproche le départ des côtes ou allonge la distance."
-                    : "Pour moins, éloigne le départ des côtes ou choisis « Le plus plat possible ».")
-       + "</p>";
 }
 
 /**

@@ -62,6 +62,108 @@ export function formatKm(metres, decimales = 2) {
   return `${(metres / 1000).toFixed(decimales).replace(".", ",")} km`;
 }
 
+// --- denivele demande -------------------------------------------------------
+
+/**
+ * Ce que le denivele obtenu dit de la demande, en une ou deux phrases.
+ *
+ * `demande` est le bilan du moteur : le mode, la cible, `obtenu`, `plage` (le
+ * denivele des parcours acceptables, entre lesquels il a choisi, et leur
+ * nombre dans `acceptables`) et `possible` (le meilleur parmi tous ceux de la
+ * distance, meme mal dessines). `montee` est le denivele du profil affiche,
+ * `distance` la longueur demandee en metres (celle dont parlent les phrases :
+ * toutes les boucles comparees ne font pas exactement la meme), `boucle` faux
+ * pour un parcours d'un point a un autre.
+ *
+ * Quand la plage est etroite, le reglage ne pouvait rien changer : on le dit.
+ * Trois choix qui rendent la meme boucle sans un mot passent pour une panne.
+ */
+export function messageDenivele(demande, montee, distance, boucle = true) {
+  if (!demande) return "";
+  if (demande.ignore) {
+    return '<p class="alerte">Le relief de la zone n\'a pas pu être lu pendant le '
+         + "calcul : le dénivelé demandé n'a pas été pris en compte.</p>";
+  }
+  const entier = (v, defaut) => (Number.isFinite(v) ? Math.round(v) : defaut);
+  const obtenu = entier(demande.obtenu, Math.round(montee));
+  const possible = entier(demande.possible, obtenu);
+  const plage = Array.isArray(demande.plage) && demande.plage.every(Number.isFinite)
+    ? demande.plage.map(Math.round) : null;
+  // « 10 km » plutot que « 10,0 km » : c'est la distance qu'on a tapee.
+  const km = `${String(Math.round(distance / 100) / 10).replace(".", ",")} km`;
+  // Une boucle, un parcours : le genre change tout le reste de la phrase.
+  const v = boucle
+    ? { ici: "Autour de ce départ", singulier: "boucle", pluriel: "boucles",
+        un: "une seule boucle", tous: "toutes", ils: "elles", une: "Une boucle",
+        il: "elle", le: "la", e: "e", celui: "celle-ci est la plus proche",
+        aucun: "Aucune", plat: "La plus plate", vallonne: "La plus vallonnée",
+        deplace: "déplace le départ" }
+    : { ici: "Entre ces deux points", singulier: "parcours", pluriel: "parcours",
+        un: "un seul parcours", tous: "tous", ils: "ils", une: "Un parcours",
+        il: "il", le: "le", e: "", celui: "celui-ci est le plus proche",
+        aucun: "Aucun", plat: "Le plus plat", vallonne: "Le plus vallonné",
+        deplace: "déplace le départ ou l'arrivée" };
+  const bloc = (classe, texte) => `<p class="${classe}">${texte}</p>`;
+  const ecarte = (mot) => ` ${v.une} ${mot} existe (${possible} m), mais ${v.il} fait `
+    + `des crochets ou repasse par ses propres rues : ${v.il} a été écarté${v.e}.`;
+  // Le terrain ne laisse pas le choix : un seul parcours acceptable, ou des
+  // parcours qui montent tous a peu pres autant.
+  const pasLeChoix = plage && (demande.acceptables === 1
+    || plage[1] - plage[0] <= Math.max(8, plage[1] * 0.15));
+  const constat = !pasLeChoix ? ""
+    : demande.acceptables === 1
+      ? `${v.ici}, ${v.un} de ${km} évite les détours inutiles : le dénivelé ne peut `
+        + "pas y être choisi."
+      : `${v.ici}, les ${v.pluriel} de ${km} sans détour inutile montent ${v.tous} à peu près `
+        + `autant (de ${plage[0]} à ${plage[1]} m) : ce réglage n'y change presque rien.`;
+
+  if (demande.mode === "plat" || demande.mode === "max") {
+    const plat = demande.mode === "plat";
+    const mot = (plat ? "plus plat" : "plus vallonné") + v.e;
+    const mieuxAilleurs = plat ? possible < obtenu - Math.max(15, obtenu * 0.2)
+                               : possible > obtenu + Math.max(15, obtenu * 0.25);
+    const suite = mieuxAilleurs ? ecarte(mot) : "";
+    if (pasLeChoix) {
+      return bloc("alerte", `${constat} Pour avoir le choix, change la distance ou `
+                          + `${v.deplace}.${suite}`);
+    }
+    if (plage) {
+      return bloc("info-bloc", `${plat ? v.plat : v.vallonne} des ${v.pluriel} de `
+        + `${km} sans détour inutile ${v.ici.toLowerCase()} : selon le tracé, ${v.ils} `
+        + `montent de ${plage[0]} à ${plage[1]} m.${suite}`);
+    }
+    return bloc("info-bloc", `Choisi${v.e} pour monter le `
+      + `${plat ? "moins" : "plus"} possible, à distance égale.${suite}`);
+  }
+
+  const cible = entier(demande.cible, 0);
+  const ecart = Math.round(montee) - cible;
+  if (Math.abs(ecart) <= Math.max(15, cible * 0.2)) {
+    return bloc("info-bloc", `Proche du dénivelé visé (${ecart >= 0 ? "+" : "−"}`
+                           + `${Math.abs(ecart)} m).`);
+  }
+  const conseil = ecart < 0
+    ? " Pour davantage, rapproche le départ des côtes ou allonge la distance."
+    : " Pour moins, éloigne le départ des côtes ou choisis « Le plus plat possible ».";
+  const mieuxAilleurs = Math.abs(possible - cible) + Math.max(10, cible * 0.1)
+                        < Math.abs(obtenu - cible);
+  const suite = mieuxAilleurs ? ecarte("plus proche de ta demande") : "";
+  if (pasLeChoix) {
+    return bloc("alerte", `${constat} ${v.aucun} n'approche les ${cible} m visés.`
+                        + `${conseil}${suite}`);
+  }
+  if (plage) {
+    const hors = cible < plage[0] || cible > plage[1];
+    return bloc("alerte", `${v.ici}, les ${v.pluriel} de ${km} sans détour inutile montent de `
+      + `${plage[0]} à ${plage[1]} m : ${v.celui} des ${cible} m visés.`
+      + `${hors ? conseil : ""}${suite}`);
+  }
+  const parKm = Math.round(montee / (distance / 1000));
+  return bloc("alerte", `${v.aucun} ${v.singulier} de cette distance n'approche `
+    + `mieux les ${cible} m visés ${v.ici.toLowerCase()} : ${v.le} `
+    + `plus proche en fait ${Math.round(montee)} (${parKm} m par km).${conseil}${suite}`);
+}
+
 // Types de voie OpenStreetMap, dits comme un coureur les reconnait sur place.
 const TYPES = {
   footway: "chemin piéton ou trottoir",

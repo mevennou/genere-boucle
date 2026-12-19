@@ -97,10 +97,12 @@ const POIDS_PENTE = 8;
 // deja courue, contre une boucle qui monte vraiment, ou qui reste a plat.
 const margeRelief = (cibleM) => Math.max(100, cibleM * 0.02);
 
-// Ecart au denivele vise au-dela duquel une seconde recherche est lancee,
-// orientee vers les pentes ou loin d'elles.
-const RELIEF_TROP_BAS = 0.8;
-const RELIEF_TROP_HAUT = 1.25;
+// Repetition admise en plus de la boucle la plus econe quand le denivele
+// departage les boucles : cinquante metres repasses, ou un pour cent de la
+// distance au-dela de cinq kilometres, ne se remarquent pas a pied. Sans
+// cette latitude, deux metres de repetition en plus suffisaient a ecarter une
+// boucle bien plus vallonnee, et le relief ne choisissait plus rien.
+const REPETITION_TOLEREE_RELIEF = 50;
 
 /** Objectif de denivele normalise, ou null s'il n'y en a pas. */
 export function objectifRelief(relief) {
@@ -183,7 +185,7 @@ export function ressemble(a, b) {
  * ne demande pas d'autre boucle.
  */
 function serVariante(variante, meilleur, reserve, cible, seuils, pointsDe,
-                     affine, signatureDe, margeDefaut = 0) {
+                     affine, signatureDe, margeDefaut = 0, relief = null) {
   const servis = [];
   let rendu = null;
   // Une autre boucle doit tenir la distance aussi bien que la premiere, et
@@ -204,7 +206,7 @@ function serVariante(variante, meilleur, reserve, cible, seuils, pointsDe,
       if (inedit(affinee)) tete = affinee;
     }
     rendu = choisitTracePropre(tete, libres, cible, seuils, pointsDe, CANDIDATS_EXAMINES,
-                               margeDefaut);
+                               margeDefaut, relief);
     servis.push(rendu[0]);
     if (i === 0) {
       erreurMax = Math.max(ecartDistance(rendu[0][1], cible), MARGE_REPLI);
@@ -237,19 +239,27 @@ function serVariante(variante, meilleur, reserve, cible, seuils, pointsDe,
  * rendait moins que « le plus plat ». Parmi les traces qui ne longent guere
  * plus que le moins pire, on prend alors le mieux note. A zero, rien ne
  * change.
+ *
+ * `relief`, quand un denivele est demande, confie le choix final a
+ * choixSelonRelief. Sans lui, rien ne change.
  */
 export function choisitTracePropre(meilleur, reserve, cible, seuils,
-                                   pointsDe, maximum, margeDefaut = 0) {
+                                   pointsDe, maximum, margeDefaut = 0, relief = null) {
   const erreurDe = (candidat) => ecartDistance(candidat[1], cible);
   // Le repli reste dans la marge, ou a l'ecart qu'avait deja le meilleur : sur
   // un reseau qui sature, manquer la distance est acceptable, s'en eloigner
   // davantage pour un dessin plus net ne l'est pas. L'ecart ne s'additionne
   // pas : un meilleur deja a vingt pour cent ne donne pas droit a quarante.
   const erreurMax = Math.max(erreurDe(meilleur), MARGE_REPLI);
-  const candidats = [
+  const tous = [
     meilleur,
     ...reserve.filter((c) => c !== meilleur && erreurDe(c) <= erreurMax),
-  ].slice(0, maximum);
+  ];
+  if (relief) {
+    return choixSelonRelief(sansDoublons(tous).slice(0, maximum), seuils, pointsDe,
+                            margeDefaut, cible, relief);
+  }
+  const candidats = tous.slice(0, maximum);
 
   const mesures = [];
   let defautMin = Infinity;
@@ -270,6 +280,80 @@ export function choisitTracePropre(meilleur, reserve, cible, seuils,
 }
 
 const rendu = (m) => [m.candidat, m.doublement, m.bouclettes];
+
+/**
+ * Un seul exemplaire de chaque trace, dans l'ordre recu. Seize orientations
+ * et huit formes retombent souvent sur la meme boucle : a 4,5 km du
+ * Technopole de Brest, les cent vingt premiers candidats n'en comptaient que
+ * huit differentes.
+ */
+export function sansDoublons(candidats) {
+  const vus = new Set();
+  return candidats.filter((c) => {
+    const cle = c[3].join(",");
+    if (vus.has(cle)) return false;
+    vus.add(cle);
+    return true;
+  });
+}
+
+/**
+ * Choix final quand un denivele est demande.
+ *
+ * Prendre le premier trace net dans l'ordre des notes laissait le relief au
+ * dernier rang : la note compte la repetition d'abord, si bien que deux
+ * metres repasses en plus ecartaient une boucle bien plus vallonnee, et les
+ * copies d'une meme boucle remplissaient la fenetre examinee. « Le plus
+ * plat » et « le plus de denivele » rendaient alors le meme parcours.
+ *
+ * Ici, chaque trace ne compte qu'une fois. Les boucles acceptables sont les
+ * nettes, ou a defaut celles qui ne longent guere plus d'elles-memes que la
+ * moins defectueuse (`margeDefaut`), et qui ne repassent pas sensiblement
+ * plus par les memes voies que la plus econe d'entre elles. Parmi elles, le
+ * relief decide ; a terme egal, l'ordre des notes.
+ *
+ * Renvoie, en plus du choix, la plage de denivele de ces boucles et leur
+ * nombre : quand la plage est etroite, l'interface dit que le terrain ne
+ * laisse pas le choix, plutot que de servir trois fois la meme boucle sans un
+ * mot.
+ */
+function choixSelonRelief(candidats, seuils, pointsDe, margeDefaut, cible, relief) {
+  // Le relief ne rachete pas la distance : si le meilleur tient la
+  // tolerance, le choix se fait entre boucles qui la tiennent aussi.
+  const dansTolerance = candidats[0][0][0] === 0;
+  const mesures = [];
+  for (const candidat of candidats) {
+    if (dansTolerance && candidat[0][0] !== 0) continue;
+    const points = pointsDe(candidat);
+    const doublement = mesureDoublement(points);
+    const bouclettes = mesureBouclettes(points);
+    mesures.push({
+      candidat, doublement, bouclettes,
+      net: doublement.longueur <= seuils.doublement
+           && bouclettes.longueur <= seuils.bouclettes,
+      defaut: doublement.longueur + bouclettes.longueur,
+    });
+  }
+  let acceptables = mesures.filter((m) => m.net);
+  if (!acceptables.length) {
+    const defautMin = Math.min(...mesures.map((m) => m.defaut));
+    acceptables = mesures.filter((m) => m.defaut <= defautMin + margeDefaut);
+  }
+  const repetitionMin = Math.min(...acceptables.map((m) => m.candidat[2]));
+  const ecart = Math.max(REPETITION_TOLEREE_RELIEF, cible * 0.01);
+  acceptables = acceptables.filter((m) => m.candidat[2] <= repetitionMin + ecart);
+
+  let choix = acceptables[0];
+  for (const m of acceptables) {
+    if (relief.terme(m.candidat) < relief.terme(choix.candidat)) choix = m;
+  }
+  const montees = acceptables.map((m) => relief.montee(m.candidat));
+  return [...rendu(choix), {
+    plage: [Math.round(Math.min(...montees)), Math.round(Math.max(...montees))],
+    acceptables: acceptables.length,
+    montee: Math.round(relief.montee(choix.candidat)),
+  }];
+}
 
 /**
  * Releve le plafond de repetition quand, dessous, rien ne tient la distance.
@@ -636,24 +720,28 @@ export async function genere({
     return [meilleur, variantes];
   };
 
-  let [meilleur, variantes] = await recherche(
-    budget, `4/5 Recherche de la boucle (${caps} orientations x ${formes} formes)`);
-
-  // Un denivele precis qu'aucune boucle n'approche : seconde recherche, cette
-  // fois orientee vers les pentes, ou loin d'elles. Les deux reserves se
-  // completent, et le meilleur des deux l'emporte.
-  if (outils) {
-    const sens = outils.sensCorrection(meilleur, 1);
-    if (sens) {
-      const [autre, autres] = await recherche(budget,
-        `  seconde recherche, ${sens < 0 ? "vers les pentes" : "loin des pentes"}`
-        + " pour approcher le denivele vise", 1, sens);
+  // Avec un denivele demande, la recherche se fait trois fois : routage
+  // detourne des pentes, attire par elles, et neutre. Les boucles trouvees
+  // sont mises en commun, car chaque orientation en trouve que les autres ne
+  // voient pas : a 6 km du Technopole, la boucle la plus plate venait de la
+  // recherche attiree par les pentes, et a 4,5 km la plus vallonnee de celle
+  // qui les fuyait. « Le plus plat » et « le plus de denivele » choisissent
+  // ainsi parmi les memes boucles.
+  const rechercheComplete = async (cible, enTete, nTours = 1) => {
+    let [meilleur, variantes] = await recherche(cible, enTete, nTours);
+    for (const biais of outils ? outils.biaisComplementaires : []) {
+      const [autre, autres] = await recherche(cible,
+        `  recherche complementaire, routage ${libelleBiais(biais)}`, nTours, biais);
       variantes.push(...autres);
       if (autre !== null && (meilleur === null || compareNote(autre[0], meilleur[0]) < 0)) {
         meilleur = autre;
       }
     }
-  }
+    return [meilleur, variantes];
+  };
+
+  let [meilleur, variantes] = await rechercheComplete(
+    budget, `4/5 Recherche de la boucle (${caps} orientations x ${formes} formes)`);
 
   // Incapacite reelle : la meilleure boucle manque nettement la distance. On
   // cherche alors un parcours deux, trois... fois plus court, a refaire
@@ -669,7 +757,7 @@ export async function genere({
       const cibleTour = cibleM / n - 2 * longueurAmorce;
       // L'amorce ne doit pas devenir l'essentiel de chaque tour.
       if (cibleTour < cibleM / n / 2) break;
-      const [unTour, reserveTour] = await recherche(cibleTour,
+      const [unTour, reserveTour] = await rechercheComplete(cibleTour,
         `  essai d'un parcours de ${km(cibleM / n)} km a faire ${n} fois`, n);
       if (unTour !== null && unTour[0][0] === 0) {
         [meilleur, variantes, tours, cibleBoucle] = [unTour, reserveTour, n, cibleTour];
@@ -718,8 +806,9 @@ export async function genere({
   reserve.sort((a, b) => compareNote(a[0], b[0]));
   const { rendu, servie, epuisee } = serVariante(
     variante, meilleur, reserve, cibleBoucle, seuils, pointsDe,
-    (c) => affine(c, null), signatureDe, outils ? margeRelief(cibleBoucle) : 0);
-  const [choisi, doublement, bouclettes] = rendu;
+    (c) => affine(c, null), signatureDe, outils ? margeRelief(cibleBoucle) : 0,
+    outils ? outils.choix(tours) : null);
+  const [choisi, doublement, bouclettes, choixRelief] = rendu;
   annonceDefauts(journal, "boucle", choisi !== meilleur && servie === 0,
                  doublement, bouclettes, seuils);
   annonceVariante(journal, "boucle", variante, servie, epuisee);
@@ -768,13 +857,14 @@ export async function genere({
     bouclettes: bouclettes.longueur, nbBouclettes: bouclettes.nombre,
     variante: servie, variantesEpuisees: epuisee,
     relief: bilanRelief(objectif, terrain, points, tours, journal,
-                        outils && reliefPossible(actif, outils, variantes, tours)),
+                        outils && reliefPossible(actif, outils, variantes, tours),
+                        choixRelief),
   };
 }
 
 /**
  * Outils du denivele demande, pour une generation : la note des candidats,
- * l'orientation du routage et le critere d'une seconde recherche.
+ * l'orientation du routage et le choix final.
  */
 function outilsRelief({ objectif, terrain, routeur, aretes, latN, lonN, amorce,
                         amorceArrivee }) {
@@ -815,41 +905,75 @@ function outilsRelief({ objectif, terrain, routeur, aretes, latN, lonN, amorce,
     routeur.poids = poids.get(biais);
   };
 
+  // Le denivele vise vaut pour la sortie entiere : a refaire deux fois, un
+  // tour en porte la moitie.
+  const viseParTour = (tours) => (objectif.mode === "cible"
+    ? { mode: "cible", cible: objectif.cible / tours } : objectif);
+  // Premiere recherche orientee dans le sens demande ; les deux autres
+  // completent la reserve.
+  const ordre = objectif.mode === "plat" ? [1, 0, -1]
+    : objectif.mode === "max" ? [-1, 0, 1] : [0, -1, 1];
+
   return {
     terrain,
-    biaisInitial: objectif.mode === "plat" ? 1 : objectif.mode === "max" ? -1 : 0,
+    biaisInitial: ordre[0],
+    biaisComplementaires: ordre.slice(1),
     oriente,
     montee,
-    // Le denivele vise vaut pour la sortie entiere : a refaire deux fois, un
-    // tour en porte la moitie.
     noter: (tours) => (note, trajet) => {
       if (note[0] !== 0) return note;
-      const vise = objectif.mode === "cible"
-        ? { mode: "cible", cible: objectif.cible / tours } : objectif;
-      return noteAvecRelief(note, termeRelief(vise, montee(trajet)));
+      return noteAvecRelief(note, termeRelief(viseParTour(tours), montee(trajet)));
     },
-    sensCorrection: (meilleur, tours) => {
-      if (objectif.mode !== "cible" || meilleur === null || meilleur[0][0] !== 0) return 0;
-      const obtenue = montee(meilleur[3]) * tours;
-      if (obtenue < objectif.cible * RELIEF_TROP_BAS) return -1;
-      if (obtenue > objectif.cible * RELIEF_TROP_HAUT && obtenue - objectif.cible > 15) return 1;
-      return 0;
+    // Ce qui sert au choix final, au metre pres cette fois (la note procede
+    // par paliers de cinq metres) : l'ecart d'un candidat a la demande, plus
+    // petit valant mieux, et son denivele pour la sortie entiere.
+    choix: (tours) => {
+      const vise = viseParTour(tours);
+      return {
+        terme: (candidat) => {
+          const m = montee(candidat[3]);
+          return vise.mode === "plat" ? m : vise.mode === "max" ? -m : Math.abs(m - vise.cible);
+        },
+        montee: (candidat) => montee(candidat[3]) * tours,
+      };
     },
   };
 }
 
-/** Ce que l'interface affiche du denivele demande, et ce que le moteur en a fait. */
-function bilanRelief(objectif, terrain, points, tours, journal, possible = null) {
+/** Ce que fait un biais de routage, pour le journal. */
+const libelleBiais = (biais) => (biais > 0 ? "detourne des pentes"
+  : biais < 0 ? "attire par les pentes" : "sans orientation");
+
+/**
+ * Ce que l'interface affiche du denivele demande, et ce que le moteur en a
+ * fait. `choix` vient de choixSelonRelief : la plage de denivele des boucles
+ * acceptables, et leur nombre.
+ */
+function bilanRelief(objectif, terrain, points, tours, journal, possible = null,
+                     choix = null) {
   if (!objectif) return null;
   if (!terrain) return { ...objectif, obtenu: null, ignore: true };
   const obtenu = Math.round(monteePoints(terrain, points) * tours);
+  // L'eventail se mesure sur les trajets du graphe, le chiffre annonce sur le
+  // trace final : ils different d'un ou deux metres. Le chiffre annonce prend
+  // la place de celui de la boucle choisie, pour que « la plus plate » soit
+  // bien le bas de l'eventail affiche.
+  let plage = null;
+  if (choix) {
+    const remplace = (m) => (m === choix.montee ? obtenu : m);
+    plage = [Math.min(remplace(choix.plage[0]), obtenu),
+             Math.max(remplace(choix.plage[1]), obtenu)];
+  }
   journal(`  denivele positif du trace : ${obtenu} m`
         + (objectif.mode === "cible" ? ` (vise : ${objectif.cible} m)`
            : objectif.mode === "plat" ? " (le plus plat possible)"
            : " (le plus de denivele possible)")
+        + (plage ? `, de ${plage[0]} a ${plage[1]} m parmi les ${choix.acceptables} `
+                   + "boucles acceptables" : "")
         + (possible !== null && possible !== obtenu
            ? `, ${possible} m au mieux parmi toutes les boucles de cette distance` : ""));
-  return { ...objectif, obtenu, possible, ignore: false };
+  return { ...objectif, obtenu, possible, plage,
+           acceptables: choix ? choix.acceptables : null, ignore: false };
 }
 
 /**
@@ -936,17 +1060,15 @@ function traceVersArrivee({
     return meilleur;
   };
 
+  // Avec un denivele demande, trois recherches mises en commun, comme pour
+  // une boucle.
   const variantes = [];
   let meilleur = explore(outils ? outils.biaisInitial : 0, variantes);
-  if (outils) {
-    const sens = outils.sensCorrection(meilleur, 1);
-    if (sens) {
-      journal(`  seconde recherche, ${sens < 0 ? "vers les pentes" : "loin des pentes"}`
-            + " pour approcher le denivele vise");
-      const autre = explore(sens, variantes);
-      if (autre !== null && (meilleur === null || compareNote(autre[0], meilleur[0]) < 0)) {
-        meilleur = autre;
-      }
+  for (const biais of outils ? outils.biaisComplementaires : []) {
+    journal(`  recherche complementaire, routage ${libelleBiais(biais)}`);
+    const autre = explore(biais, variantes);
+    if (autre !== null && (meilleur === null || compareNote(autre[0], meilleur[0]) < 0)) {
+      meilleur = autre;
     }
   }
 
@@ -978,8 +1100,9 @@ function traceVersArrivee({
   reserve.sort((a, b) => compareNote(a[0], b[0]));
   const { rendu, servie, epuisee } = serVariante(
     variante, meilleur, reserve, budget, seuils, pointsDe,
-    (c) => affine(c, null), signatureDe, outils ? margeRelief(budget) : 0);
-  const [choisi, doublement, bouclettes] = rendu;
+    (c) => affine(c, null), signatureDe, outils ? margeRelief(budget) : 0,
+    outils ? outils.choix(1) : null);
+  const [choisi, doublement, bouclettes, choixRelief] = rendu;
   annonceDefauts(journal, "parcours", choisi !== meilleur && servie === 0,
                  doublement, bouclettes, seuils);
   annonceVariante(journal, "parcours", variante, servie, epuisee);
@@ -1019,7 +1142,8 @@ function traceVersArrivee({
     bouclettes: bouclettes.longueur, nbBouclettes: bouclettes.nombre,
     variante: servie, variantesEpuisees: epuisee,
     relief: bilanRelief(objectif, outils ? outils.terrain : null, points, 1, journal,
-                        outils && reliefPossible(objectif, outils, variantes, 1)),
+                        outils && reliefPossible(objectif, outils, variantes, 1),
+                        choixRelief),
   };
 }
 

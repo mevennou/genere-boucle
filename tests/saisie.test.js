@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 
 import {
   lisDistance, lisDenivele, formatKm, libelleType, fragmentLien, litFragment,
-  DISTANCE_MIN, DISTANCE_MAX, DENIVELE_MAX,
+  messageDenivele, DISTANCE_MIN, DISTANCE_MAX, DENIVELE_MAX,
 } from "../docs/js/saisie.js";
 
 test("la distance se lit a la francaise comme a l'anglaise", () => {
@@ -95,4 +95,71 @@ test("un lien abime ne lance aucun calcul sur des valeurs inventees", () => {
   assert.equal(lu.variante, 50);
   // Un denivele cible illisible annule la contrainte plutot que d'en inventer une.
   assert.deepEqual(litFragment("#d=47,5&km=7&r=cible&dp=haut").relief, { mode: "libre" });
+});
+
+// --- denivele demande ---------------------------------------------------------
+
+test("denivele : quand le terrain ne laisse pas le choix, le bilan le dit", () => {
+  // Le cas releve en visite : 4,5 km au Technopole, trois reglages, une
+  // seule et meme boucle. Sans explication, ca passe pour une panne.
+  const etroite = messageDenivele({ mode: "max", obtenu: 34, possible: 47, plage: [31, 36],
+                                    acceptables: 10, ignore: false }, 34, 4520);
+  assert.match(etroite, /class="alerte"/);
+  assert.match(etroite, /de 31 à 36 m/);
+  assert.match(etroite, /n'y change presque rien/);
+  assert.match(etroite, /change la distance ou déplace le départ/);
+  assert.match(etroite, /4,5 km/);
+
+  const seule = messageDenivele({ mode: "plat", obtenu: 12, possible: 92, plage: [12, 12],
+                                  acceptables: 1, ignore: false }, 12, 8280);
+  assert.match(seule, /une seule boucle de 8,3 km/);
+  assert.match(seule, /ne peut pas y être choisi/);
+
+  // D'un point a un autre, c'est un parcours ; et la distance demandee
+  // s'ecrit comme on l'a tapee.
+  const trajet = messageDenivele({ mode: "max", obtenu: 76, possible: 76, plage: [76, 76],
+                                   acceptables: 1, ignore: false }, 76, 10000, false);
+  assert.match(trajet, /un seul parcours de 10 km/);
+  assert.match(trajet, /déplace le départ ou l'arrivée/);
+  assert.doesNotMatch(trajet, /boucle|10,0/);
+});
+
+test("denivele : un vrai choix est explique avec l'eventail des boucles", () => {
+  const plat = messageDenivele({ mode: "plat", obtenu: 31, possible: 29, plage: [29, 57],
+                                 acceptables: 23, ignore: false }, 31, 4610);
+  assert.match(plat, /class="info-bloc"/);
+  assert.match(plat, /La plus plate des boucles de 4,6 km/);
+  assert.match(plat, /de 29 à 57 m/);
+  assert.doesNotMatch(plat, /écartée/, "deux metres de mieux ne valent pas une mise en garde");
+
+  // Une boucle bien plus vallonnee existe, mais mal dessinee : on la nomme.
+  const max = messageDenivele({ mode: "max", obtenu: 57, possible: 120, plage: [29, 57],
+                                acceptables: 23, ignore: false }, 57, 4480);
+  assert.match(max, /La plus vallonnée/);
+  assert.match(max, /Une boucle plus vallonnée existe \(120 m\)/);
+});
+
+test("denivele : une cible proche, lointaine ou hors d'atteinte", () => {
+  const proche = messageDenivele({ mode: "cible", cible: 100, obtenu: 98, possible: 98,
+                                   plage: [67, 98], acceptables: 25 }, 98, 10410);
+  assert.match(proche, /Proche du dénivelé visé \(−2 m\)/);
+
+  const loin = messageDenivele({ mode: "cible", cible: 200, obtenu: 98, possible: 98,
+                                 plage: [67, 98], acceptables: 25 }, 98, 10410);
+  assert.match(loin, /montent de 67 à 98 m/);
+  assert.match(loin, /la plus proche des 200 m visés/);
+  assert.match(loin, /Pour davantage/);
+
+  const bloque = messageDenivele({ mode: "cible", cible: 100, obtenu: 34, possible: 47,
+                                   plage: [31, 36], acceptables: 10 }, 34, 4520);
+  assert.match(bloque, /n'approche les 100 m visés/);
+});
+
+test("denivele : relief illisible, ou aucune demande", () => {
+  assert.equal(messageDenivele(null, 40, 5000), "");
+  assert.match(messageDenivele({ mode: "max", obtenu: null, ignore: true }, 40, 5000),
+               /n'a pas été pris en compte/);
+  // Un bilan sans plage (version precedente du moteur) reste lisible.
+  assert.match(messageDenivele({ mode: "plat", obtenu: 30, possible: 30 }, 30, 5000),
+               /Choisie pour monter le moins possible/);
 });

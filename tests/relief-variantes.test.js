@@ -15,7 +15,7 @@ import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-import { genere, monteePoints, objectifRelief, ressemble, choisitTracePropre }
+import { genere, monteePoints, objectifRelief, ressemble, choisitTracePropre, sansDoublons }
   from "../docs/js/moteur.js";
 import { termeRelief, noteAvecRelief, compareNote, viragesDe } from "../docs/js/boucle.js";
 import { Terrain, chargeTerrain, altitudeEn, pixelMonde, profil } from "../docs/js/altitude.js";
@@ -105,6 +105,47 @@ test("sans marge, le moins defectueux ; avec marge, le mieux note qui la tient",
     "le premier, dans l'ordre des notes, qui tient la marge");
 });
 
+test("chaque trace ne compte qu'une fois, dans l'ordre recu", () => {
+  const a = [[0], 1000, 0, [1, 2, 3]], copie = [[0], 1000, 0, [1, 2, 3]];
+  const b = [[0], 1000, 0, [1, 2, 4]];
+  assert.deepEqual(sansDoublons([a, b, copie, b]), [a, b]);
+});
+
+test("avec un denivele demande, le relief choisit parmi les boucles acceptables", () => {
+  // Candidats fabriques : une ligne droite aller-retour, ecartee de 400 m au
+  // retour, donc sans portion longee : tous nets. Le denivele de chacun est
+  // donne a la main, la repetition aussi.
+  const fabrique = (montee, repetee, aretes) =>
+    Object.assign([[0, 0, 0, 0], 5000, repetee, aretes], { montee });
+  const pointsDe = () => {
+    const points = [];
+    for (let d = 0; d <= 2500; d += 10) points.push([47 + d / 111320, 5]);
+    for (let d = 2500; d >= 0; d -= 10) {
+      points.push([47 + d / 111320, 5 + 400 / 111320 / Math.cos(47 * Math.PI / 180)]);
+    }
+    return points;
+  };
+  const seuils = { doublement: 30, bouclettes: 60 };
+  const premier = fabrique(30, 20, [1]);
+  const copie = fabrique(30, 20, [1]);
+  const vallonne = fabrique(80, 60, [2]);        // 40 m de repetition en plus : admis
+  const tropRepete = fabrique(150, 200, [3]);   // 180 m de plus : ecarte
+  const relief = (sens) => ({ terme: (c) => sens * c.montee, montee: (c) => c.montee });
+
+  const max = choisitTracePropre(premier, [copie, vallonne, tropRepete], 5000, seuils,
+                                 pointsDe, 10, 0, relief(-1));
+  assert.equal(max[0], vallonne, "le plus vallonne des acceptables, pas le premier note");
+  assert.deepEqual(max[3], { plage: [30, 80], acceptables: 2, montee: 80 },
+    "la copie ne compte pas, la boucle trop repetee non plus");
+
+  const plat = choisitTracePropre(premier, [copie, vallonne, tropRepete], 5000, seuils,
+                                  pointsDe, 10, 0, relief(1));
+  assert.equal(plat[0], premier);
+  // Sans relief, rien ne change : le premier trace net.
+  assert.equal(choisitTracePropre(premier, [vallonne], 5000, seuils, pointsDe, 10)[0], premier);
+  assert.equal(choisitTracePropre(premier, [vallonne], 5000, seuils, pointsDe, 10).length, 3);
+});
+
 // --- denivele demande ----------------------------------------------------------
 
 test("« le plus plat » monte moins que « le plus de denivele »", async () => {
@@ -119,6 +160,28 @@ test("« le plus plat » monte moins que « le plus de denivele »", async () =>
   }
   // Le chiffre annonce est celui du trace rendu, mesure comme le profil.
   assert.equal(max.relief.obtenu, Math.round(monteePoints(terrain, max.points)));
+});
+
+test("sur une boucle courte aussi, les reglages de denivele changent la boucle", async () => {
+  // Le cas releve en visite : 4,5 km au Technopole rendaient 34 m dans les
+  // trois modes. Les recherches sont maintenant mises en commun, et les
+  // copies d'une meme boucle ne remplissent plus la fenetre examinee.
+  for (const cibleM of [4500, 6000]) {
+    const plat = await lance({ cibleM, relief: { mode: "plat" } });
+    const max = await lance({ cibleM, relief: { mode: "max" } });
+    assert.ok(plat.relief.obtenu + 15 < max.relief.obtenu,
+      `${cibleM} m : plat ${plat.relief.obtenu} m, max ${max.relief.obtenu} m`);
+    for (const r of [plat, max]) {
+      assert.ok(r.distance >= cibleM * 0.99 && r.distance <= cibleM * 1.05,
+        `la distance reste tenue : ${r.distance.toFixed(0)} m`);
+      // L'eventail annonce encadre la boucle servie, qui en est le bord
+      // demande : la plus plate en bas, la plus vallonnee en haut.
+      const [bas, haut] = r.relief.plage;
+      assert.ok(bas <= haut && r.relief.acceptables >= 1);
+      assert.equal(r.relief.obtenu, r === plat ? bas : haut,
+        `${r.relief.obtenu} m, eventail [${bas}, ${haut}]`);
+    }
+  }
 });
 
 test("un denivele vise rapproche la boucle de la valeur demandee", async () => {
