@@ -9,6 +9,15 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const RACINE = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+// Le chronometre du calcul ne doit pas retenir le processus de test une fois
+// les tests finis.
+const vraiSetInterval = globalThis.setInterval;
+globalThis.setInterval = (...args) => {
+  const minuteur = vraiSetInterval(...args);
+  minuteur.unref?.();
+  return minuteur;
+};
 const html = readFileSync(join(RACINE, "docs", "index.html"), "utf-8");
 
 // --- DOM minimal ----------------------------------------------------------
@@ -22,6 +31,7 @@ function faitElement(id = "") {
       valeurs: new Set(),
       toggle(nom, actif) { actif ? this.valeurs.add(nom) : this.valeurs.delete(nom); },
       add(nom) { this.valeurs.add(nom); },
+      remove(nom) { this.valeurs.delete(nom); },
       contains(nom) { return this.valeurs.has(nom); },
     },
     ecouteurs,
@@ -35,7 +45,14 @@ function faitElement(id = "") {
     attributs: new Map(),
     setAttribute(nom, valeur) { this.attributs.set(nom, String(valeur)); },
     getAttribute(nom) { return this.attributs.get(nom) ?? null; },
+    removeAttribute(nom) { this.attributs.delete(nom); },
     appendChild() {}, remove() {}, click() {},
+    focus() { globalThis.focusSur = id; },
+    scrollIntoView() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    offsetHeight: 0, offsetWidth: 0,
   };
 }
 
@@ -45,6 +62,25 @@ function installeDOM() {
   const declares = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
   const elements = new Map(declares.map((id) => [id, faitElement(id)]));
   const reclames = new Set();
+
+  // Etat initial tel que la page le declare : valeur des champs, option
+  // choisie des listes, elements caches au depart.
+  for (const [, balise, avant, id, apres] of
+       html.matchAll(/<(\w+)\b([^>]*?)\sid="([^"]+)"([^>]*)>/g)) {
+    const attributs = ` ${avant} ${apres} `;
+    const element = elements.get(id);
+    element.hidden = /\shidden[\s=]/.test(attributs);
+    element.checked = /\schecked[\s=]/.test(attributs);
+    const valeur = /\svalue="([^"]*)"/.exec(attributs);
+    if (valeur) element.value = valeur[1];
+    if (balise === "select") {
+      const debut = html.indexOf(">", html.indexOf(`id="${id}"`));
+      const options = html.slice(debut, html.indexOf("</select>", debut));
+      const toutes = [...options.matchAll(/<option\b([^>]*)>/g)].map((o) => o[1]);
+      const choisie = toutes.find((o) => /\sselected\b/.test(` ${o}`)) || toutes[0];
+      element.value = /value="([^"]*)"/.exec(choisie)[1];
+    }
+  }
 
   globalThis.document = {
     getElementById(id) {
@@ -74,13 +110,17 @@ function installeDOM() {
 
   const messages = [];
   globalThis.Worker = class {
-    constructor(url, options) { this.url = String(url); this.options = options; }
+    constructor(url, options) {
+      this.url = String(url); this.options = options;
+      globalThis.dernierTravailleur = this;
+    }
     postMessage(m) { messages.push(m); }
-    terminate() {}
+    terminate() { this.termine = true; }
   };
   globalThis.messagesWorker = messages;
 
-  const couche = () => ({ addTo() { return this; }, getBounds: () => "bornes" });
+  const couche = () => ({ addTo() { return this; }, getBounds: () => "bornes",
+                          setStyle() {}, setLatLng() { return this; }, setRadius() {} });
   globalThis.L = {
     map: (conteneur) => (globalThis.conteneurCarte = conteneur, {
       _ecouteurs: {},
@@ -88,7 +128,7 @@ function installeDOM() {
       setView() { return this; }, getZoom: () => 16, fitBounds() {},
       zoomIn() { globalThis.zoomFait = (globalThis.zoomFait || 0) + 1; },
       zoomOut() { globalThis.zoomFait = (globalThis.zoomFait || 0) - 1; },
-      removeLayer() {}, addLayer() {},
+      removeLayer() {}, addLayer() {}, panBy() {}, invalidateSize() {},
     }),
     tileLayer: () => couche(),
     control: { layers: () => couche(), scale: () => couche() },
@@ -97,6 +137,8 @@ function installeDOM() {
     divIcon: (o) => o,
     latLng: (lat, lng) => ({ lat, lng }),
     polyline: () => couche(),
+    circleMarker: () => couche(),
+    circle: () => couche(),
   };
 
   return { elements, reclames };
@@ -202,4 +244,133 @@ test("la poignee replie et deplie le panneau", async () => {
   poignee.onclick();
   assert.ok(!panneau.classList.contains("replie"));
   assert.equal(poignee.getAttribute("aria-expanded"), "true");
+});
+
+// --- parcours complet, worker simule ---------------------------------------
+const DEPART_MEMORISE = JSON.stringify({ lat: 47.0096, lon: 5.0096, zoom: 16 });
+
+/** Resultat tel que le worker l'envoie, pour une boucle de 7 km. */
+function resultatType(modifs = {}) {
+  const points = [];
+  for (let i = 0; i <= 60; i++) {
+    const a = (i / 60) * 2 * Math.PI;
+    points.push([47.0096 + 0.01 * Math.sin(a), 5.0096 + 0.014 * (1 - Math.cos(a))]);
+  }
+  return {
+    points, distance: 7040, cible: 7000, repetee: 0, accroche: 12,
+    deplaceDepart: 0, deplaceArrivee: 0, longueurBoucle: 7040, tours: 1,
+    doublement: 0, portionsDoublees: 0, bouclettes: 0, nbBouclettes: 0,
+    types: [["footway", 3000], ["residential", 4040]],
+    qualites: [["revêtement dur", 7040]], boucle: true, variante: 0,
+    variantesEpuisees: false, relief: null, profil: null, nom: "Boucle 7.0 km du 19/12/2026",
+    ...modifs,
+  };
+}
+
+test("une distance mal saisie est refusee, et aucun calcul ne part", async () => {
+  const { elements } = installeDOM();
+  globalThis.localStorage.setItem("generateur-boucle:reglages", DEPART_MEMORISE);
+  await import(`../docs/js/app.js?t=${Date.now()}`);
+  elements.get("km").value = "sept";
+  elements.get("btn-generer").onclick();
+  assert.match(elements.get("message").innerHTML, /Distance/);
+  assert.equal(elements.get("erreur-km").hidden, false);
+  assert.equal(elements.get("km").getAttribute("aria-invalid"), "true");
+  assert.ok(!globalThis.messagesWorker.some((m) => m.type === "generer"));
+});
+
+test("generer envoie les reglages au worker, distance a la francaise comprise", async () => {
+  const { elements } = installeDOM();
+  globalThis.localStorage.setItem("generateur-boucle:reglages", DEPART_MEMORISE);
+  await import(`../docs/js/app.js?t=${Date.now()}`);
+  elements.get("km").value = "4,5";
+  elements.get("relief").value = "cible";
+  elements.get("dplus").value = "120";
+  elements.get("btn-generer").onclick();
+  const envoi = globalThis.messagesWorker.find((m) => m.type === "generer");
+  assert.ok(envoi, "le calcul doit partir");
+  assert.equal(envoi.parametres.km, 4.5);
+  assert.deepEqual(envoi.parametres.relief, { mode: "cible", cible: 120 });
+  assert.equal(envoi.parametres.variante, 0);
+  // Pendant le calcul, le bouton reste focalisable mais se dit inactif.
+  assert.equal(elements.get("btn-generer").getAttribute("aria-disabled"), "true");
+  assert.equal(elements.get("btn-generer").disabled, false);
+  assert.equal(elements.get("btn-annuler").hidden, false);
+});
+
+test("le resultat s'affiche, et « autre boucle » redemande la suivante", async () => {
+  const { elements } = installeDOM();
+  globalThis.localStorage.setItem("generateur-boucle:reglages", DEPART_MEMORISE);
+  await import(`../docs/js/app.js?t=${Date.now()}`);
+  elements.get("btn-generer").onclick();
+  const travailleur = globalThis.dernierTravailleur;
+  travailleur.onmessage({ data: { type: "journal", ligne: "1/5 Reseau OpenStreetMap" } });
+  assert.match(elements.get("statut").textContent, /Téléchargement/);
+  travailleur.onmessage({ data: { type: "fini", resultat: resultatType() } });
+
+  const bilan = elements.get("bilan");
+  assert.equal(bilan.hidden, false);
+  assert.match(bilan.innerHTML, /Ta boucle de 7,04 km/);
+  assert.match(bilan.innerHTML, /data-action="gpx"/);
+  assert.match(bilan.innerHTML, /Vérifie le tracé/);
+  assert.match(bilan.innerHTML, /chemin piéton ou trottoir/, "types de voie en francais");
+  assert.equal(globalThis.focusSur, "bilan", "le focus va au resultat");
+  assert.equal(elements.get("btn-annuler").hidden, true);
+
+  // Clic sur « Autre boucle », par delegation depuis le bilan.
+  const bouton = { getAttribute: () => "autre" };
+  bilan.declenche("click", { target: { closest: () => bouton } });
+  const demandes = globalThis.messagesWorker.filter((m) => m.type === "generer");
+  assert.equal(demandes.length, 2);
+  assert.equal(demandes[1].parametres.variante, 1);
+});
+
+test("une erreur du moteur s'affiche a la place du resultat", async () => {
+  const { elements } = installeDOM();
+  globalThis.localStorage.setItem("generateur-boucle:reglages", DEPART_MEMORISE);
+  await import(`../docs/js/app.js?t=${Date.now()}`);
+  elements.get("btn-generer").onclick();
+  globalThis.dernierTravailleur.onmessage({ data: { type: "erreur",
+    message: "Trop peu de voies praticables <b>ici</b>." } });
+  const message = elements.get("message").innerHTML;
+  assert.match(message, /Trop peu de voies praticables/);
+  assert.ok(!message.includes("<b>"), "le message est echappe");
+  assert.equal(elements.get("bilan").hidden, true);
+});
+
+test("annuler arrete le calcul et repart d'un moteur neuf", async () => {
+  const { elements } = installeDOM();
+  globalThis.localStorage.setItem("generateur-boucle:reglages", DEPART_MEMORISE);
+  await import(`../docs/js/app.js?t=${Date.now()}`);
+  elements.get("btn-generer").onclick();
+  const ancien = globalThis.dernierTravailleur;
+  elements.get("btn-annuler").onclick();
+  assert.equal(ancien.termine, true);
+  assert.notEqual(globalThis.dernierTravailleur, ancien);
+  assert.match(elements.get("statut").textContent, /annulé/);
+  assert.equal(elements.get("btn-generer").getAttribute("aria-disabled"), "false");
+});
+
+test("un lien partage relance le meme calcul, et s'efface de la barre d'adresse", async () => {
+  const { elements } = installeDOM();
+  const remplacees = [];
+  globalThis.location = { hash: "#d=48.35840,-4.56960&km=8&r=max&v=2",
+                          pathname: "/genere-boucle/", search: "", origin: "https://exemple" };
+  globalThis.history = { replaceState: (etat, titre, url) => remplacees.push(url) };
+  try {
+    await import(`../docs/js/app.js?t=${Date.now()}`);
+  } finally {
+    delete globalThis.location;
+    delete globalThis.history;
+  }
+  const envoi = globalThis.messagesWorker.find((m) => m.type === "generer");
+  assert.ok(envoi, "le lien doit lancer le calcul");
+  assert.equal(envoi.parametres.lat, 48.3584);
+  assert.equal(envoi.parametres.km, 8);
+  assert.deepEqual(envoi.parametres.relief, { mode: "max" });
+  assert.equal(envoi.parametres.variante, 2);
+  assert.deepEqual(remplacees, ["/genere-boucle/"], "le fragment, qui contient le depart, est efface");
+  assert.equal(elements.get("relief").value, "max");
+  // Les reglages du lien ne remplacent pas ceux du visiteur.
+  assert.equal(globalThis.localStorage.getItem("generateur-boucle:reglages"), null);
 });

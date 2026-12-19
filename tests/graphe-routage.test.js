@@ -405,6 +405,30 @@ test("GPX : structure valide et attribution ODbL embarquee", () => {
   assert.ok(hostile.includes("&amp;"));
 });
 
+test("GPX : altitudes et description quand le relief est connu", () => {
+  const points = [[48.1, 2.9], [48.2, 2.8], [48.3, 2.7]];
+  const gpx = ecritGPX(points, "Boucle 7.0 km", {
+    altitudes: [12.34, null, 56], description: "7,02 km, 52 m de dénivelé positif & sans aller-retour",
+  });
+  // Une montre calcule le denivele restant a partir de ces valeurs.
+  assert.ok(gpx.includes('<trkpt lat="48.100000" lon="2.900000"><ele>12.3</ele></trkpt>'));
+  assert.ok(gpx.includes('<trkpt lat="48.300000" lon="2.700000"><ele>56.0</ele></trkpt>'));
+  // Un point sans altitude connue n'en recoit pas d'inventee.
+  assert.ok(gpx.includes('<trkpt lat="48.200000" lon="2.800000"></trkpt>'));
+  assert.equal((gpx.match(/<ele>/g) || []).length, 2);
+  // La description est echappee, et placee dans les metadonnees.
+  assert.ok(gpx.includes("<desc>7,02 km, 52 m de dénivelé positif &amp; sans aller-retour</desc>"));
+  assert.ok(gpx.indexOf("<desc>") < gpx.indexOf("</metadata>"));
+  // Sans relief, le fichier reste celui d'avant.
+  assert.ok(!ecritGPX(points, "Boucle").includes("<ele>"));
+  assert.ok(!ecritGPX(points, "Boucle").includes("<desc>"));
+});
+
+test("nommage : la distance du fichier est celle obtenue, tours compris", () => {
+  const date = new Date(2026, 8, 9, 18, 45);
+  assert.equal(nomTrace(3.5, true, date, 2), "Boucle 3.5 km x2 du 09/09/2026");
+});
+
 test("GeoJSON : ordre longitude-latitude et attribution", () => {
   const contenu = JSON.parse(ecritGeoJSON([[48.5, 2.5], [48.6, 2.6]]));
   assert.equal(contenu.geometry.type, "LineString");

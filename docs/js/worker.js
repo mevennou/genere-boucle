@@ -4,7 +4,7 @@
 
 import { genere, BoucleIntrouvable } from "./moteur.js";
 import { sourceOverpass, DonneesIndisponibles, videCache } from "./overpass.js";
-import { ecritGPX, ecritGeoJSON, nomTrace } from "./sortie.js";
+import { nomTrace } from "./sortie.js";
 import { chargeTerrain, profil } from "./altitude.js";
 
 self.onmessage = async (evenement) => {
@@ -76,8 +76,6 @@ self.onmessage = async (evenement) => {
         relief: resultat.relief,
         profil: releve,
         nom,
-        gpx: ecritGPX(resultat.points, nom),
-        geojson: ecritGeoJSON(resultat.points),
       },
     });
   } catch (erreur) {

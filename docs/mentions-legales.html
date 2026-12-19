@@ -120,7 +120,8 @@ informations.</p>
   <tr><td>Nominatim (OpenStreetMap)</td><td>Recherche d'adresse, si utilisée</td>
       <td>Adresse IP, texte saisi</td></tr>
   <tr><td>Tuiles de relief Terrarium (AWS Open Data)</td>
-      <td>Profil altimétrique du parcours</td>
+      <td>Profil altimétrique du parcours, et choix de la boucle quand un
+          dénivelé est demandé</td>
       <td>Adresse IP, numéros des tuiles couvrant la zone</td></tr>
 </table>
 
@@ -133,8 +134,21 @@ service recevrait la liste des points du parcours, donc le tracé lui-même. Le
 site télécharge à la place des tuiles de modèle numérique de terrain, images
 couvrant chacune plusieurs kilomètres carrés, et lit l'altitude dedans sur ton
 appareil. Le serveur ne reçoit donc que des numéros de tuiles, jamais le
-parcours. Ces tuiles sont distribuées par le programme Open Data d'Amazon Web
-Services, hébergé aux États-Unis.</p>
+parcours. Quand tu demandes un dénivelé (le plus plat, une valeur précise ou le
+plus possible), ce sont les tuiles de toute la zone de recherche qui sont
+téléchargées, pour comparer les boucles possibles : le serveur n'en apprend pas
+davantage, une zone de plusieurs kilomètres ne désignant aucun parcours. Ces
+tuiles sont distribuées par le programme Open Data d'Amazon Web Services,
+hébergé aux États-Unis.</p>
+
+<h3>Lien de partage</h3>
+<p>Le bouton « Partager » fabrique, à ta demande seulement, un lien qui contient
+le point de départ, l'éventuelle arrivée et les réglages du parcours. Ces
+informations sont placées après le signe <code>#</code> de l'adresse : cette
+partie n'est jamais envoyée à GitHub ni à aucun serveur, elle reste dans le
+navigateur de la personne qui ouvre le lien. Elle désigne néanmoins un lieu :
+ne partage le lien qu'avec qui tu veux. À l'ouverture, le site l'efface de la
+barre d'adresse.</p>
 
 <h3>Position du point de départ</h3>
 <p>Le point de départ que tu poses sur la carte n'est jamais transmis à
@@ -156,9 +170,12 @@ la Commission nationale de l'informatique et des libertés (CNIL,
 <p>Le site ne dépose aucun cookie et n'utilise aucun traceur publicitaire ou
 statistique.</p>
 <p>Il enregistre en revanche tes réglages dans le stockage local
-(<code>localStorage</code>) de ton navigateur : dernier point de départ,
-distance, niveau d'exigence, niveau de zoom. Ces informations restent sur ton
-appareil, ne sont lisibles que par ce site et ne sont transmises à personne.</p>
+(<code>localStorage</code>) de ton navigateur : dernier point de départ et
+éventuelle arrivée, distance, type de chemins, préférence de dénivelé, niveau
+de zoom. Il garde aussi en cache, dans la base locale du navigateur
+(<code>IndexedDB</code>), les rues et chemins déjà téléchargés, pour ne pas les
+redemander à chaque calcul. Ces informations restent sur ton appareil, ne sont
+lisibles que par ce site et ne sont transmises à personne.</p>
 <p>Ce stockage relève des préférences que tu as toi-même définies pour un
 service que tu demandes expressément : à ce titre, il est dispensé du recueil du
 consentement au sens de l'article 82 de la loi Informatique et Libertés, et

@@ -3,16 +3,35 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Le site n'appelle que les services listes ici, et rien d'autre ne peut
+     s'executer : une defense de plus, a defaut d'en-tetes que GitHub Pages ne
+     permet pas de poser. Les styles en ligne restent permis, Leaflet en a
+     besoin pour ses marqueurs. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.fr https://*.tile.opentopomap.org https://s3.amazonaws.com; connect-src 'self' https://overpass.openstreetmap.fr https://overpass.kumi.systems https://overpass-api.de https://nominatim.openstreetmap.org https://s3.amazonaws.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#14161a" media="(prefers-color-scheme: dark)">
 <title>Générateur de boucles de course à pied</title>
-<meta name="description" content="Génère une boucle de course à pied d'une distance choisie, sans aller-retour, à partir des données OpenStreetMap. Tout est calculé dans votre navigateur.">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏃</text></svg>">
-<link rel="preconnect" href="https://tile.openstreetmap.org" crossorigin>
+<meta name="description" content="Une boucle de course à pied à la distance voulue, sans aller-retour, plate ou vallonnée, à partir des données OpenStreetMap. Tout est calculé dans ton navigateur.">
+<link rel="canonical" href="https://mevennou.github.io/genere-boucle/">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="fr_FR">
+<meta property="og:site_name" content="Générateur de boucles">
+<meta property="og:title" content="Générateur de boucles de course à pied">
+<meta property="og:description" content="Une boucle à la distance voulue, sans aller-retour, plate ou vallonnée. Gratuit, sans compte, calculé dans ton navigateur.">
+<meta property="og:url" content="https://mevennou.github.io/genere-boucle/">
+<meta property="og:image" content="https://mevennou.github.io/genere-boucle/apercu.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Une boucle orange tracée sur un plan de ville, avec son point de départ.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="./icone.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icone-180.png">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="preconnect" href="https://tile.openstreetmap.org">
 <link rel="stylesheet" href="./vendor/leaflet.css">
 <style>
   :root {
-    --fond: #ffffff; --texte: #16181d; --doux: #667085; --bord: #e3e6ec;
+    --fond: #ffffff; --texte: #16181d; --doux: #5d6779; --bord: #e3e6ec;
     --accent: #1f6feb; --accent-texte: #ffffff; --ok: #0f7b45; --alerte: #b42318;
     --panneau: rgba(255,255,255,.97); --encart: #f6f8fa;
     --voile: rgba(255,255,255,.82); --ombre: 0 8px 28px rgba(0,0,0,.16);
@@ -22,7 +41,7 @@
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --fond: #14161a; --texte: #e9ecf1; --doux: #98a2b3; --bord: #2b3038;
+      --fond: #14161a; --texte: #e9ecf1; --doux: #a3adbd; --bord: #2b3038;
       --accent: #4c8dff; --accent-texte: #0b1220; --ok: #3ecf8e; --alerte: #ff7b72;
       --panneau: rgba(20,22,26,.97); --encart: #1b1e23;
       --voile: rgba(20,22,26,.82); --ombre: 0 8px 28px rgba(0,0,0,.5);
@@ -45,6 +64,8 @@
   #carte { position: absolute; inset: 0; background: #e8e4dd; }
   @media (prefers-color-scheme: dark) { #carte { background: #23262b; } }
   .leaflet-tile { image-rendering: -webkit-optimize-contrast; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
+        clip: rect(0 0 0 0); white-space: nowrap; }
 
   /* Les commandes natives de Leaflet gardent leur blanc d'origine, illisible
      sur un fond sombre : on les rhabille avec les memes variables que le
@@ -69,6 +90,10 @@
   .leaflet-bottom { bottom: env(safe-area-inset-bottom); }
   .leaflet-left { left: env(safe-area-inset-left); }
   .leaflet-right { right: env(safe-area-inset-right); }
+  /* L'echelle se cachait sous le panneau : elle se range a cote. */
+  @media (min-width: 721px) {
+    .leaflet-bottom.leaflet-left { left: calc(376px + env(safe-area-inset-left)); }
+  }
 
   /* --- panneau de reglages ---------------------------------------------- */
   #panneau {
@@ -107,11 +132,16 @@
   }
   #outils-carte button:active { transform: scale(.94); }
   #outils-carte button[disabled] { opacity: .4; }
+  #outils-carte button[aria-pressed="true"] {
+    background: var(--accent); color: var(--accent-texte); border-color: var(--accent);
+  }
 
   /* --- contenu du panneau ------------------------------------------------ */
-  h1 { font-size: 16px; margin: 0 0 3px; letter-spacing: -.01em; }
-  .sous { color: var(--doux); font-size: 12px; margin: 0 0 12px; }
-  label { display: block; font-weight: 600; font-size: 12px; margin: 12px 0 4px; }
+  h1 { font-size: 17px; margin: 0 0 2px; letter-spacing: -.01em; }
+  h2 { font-size: 14px; margin: 16px 0 6px; letter-spacing: -.005em; }
+  h2 label { font: inherit; margin: 0; }
+  .sous { color: var(--doux); font-size: 13px; margin: 0 0 4px; }
+  label, .etiquette { display: block; font-weight: 600; font-size: 13px; margin: 10px 0 4px; }
   input, select, button {
     font: inherit; width: 100%; padding: 8px 10px;
     border: 1px solid var(--bord); border-radius: 8px;
@@ -119,15 +149,22 @@
   }
   select {
     appearance: none; -webkit-appearance: none; padding-right: 30px;
+    text-overflow: ellipsis;
     background-image:
       linear-gradient(45deg, transparent 50%, var(--doux) 50%),
       linear-gradient(135deg, var(--doux) 50%, transparent 50%);
     background-position: calc(100% - 16px) 52%, calc(100% - 11px) 52%;
     background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
   }
-  input:focus, select:focus, button:focus-visible {
+  input:focus-visible, select:focus-visible {
     outline: 2px solid var(--accent); outline-offset: -1px;
   }
+  /* Le contour reste visible meme sur un bouton plein de la couleur
+     d'accent : il se pose a l'exterieur. */
+  button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex="-1"]:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  input[aria-invalid="true"] { border-color: var(--alerte); }
   /* Le curseur heritait du cadre des champs texte : il ressemblait a une
      boite vide au lieu d'un rail. */
   input[type="range"] {
@@ -139,53 +176,105 @@
     border: none; font-weight: 600; cursor: pointer; padding: 10px;
   }
   button:disabled { opacity: .55; cursor: not-allowed; }
-  #btn-generer { margin-top: 14px; }
-  #btn-generer:disabled {
+  #btn-generer { margin-top: 16px; font-size: 15px; padding: 12px; }
+  #btn-generer:disabled, #btn-generer[aria-disabled="true"], #btn-generer.pas-pret {
     opacity: 1; background: var(--encart); color: var(--doux);
     box-shadow: inset 0 0 0 1px var(--bord);
   }
+  #btn-generer[aria-disabled="true"] { cursor: progress; }
   @media (max-width: 720px) {
-    #btn-generer:disabled { box-shadow: none; }
+    #btn-generer:disabled, #btn-generer[aria-disabled="true"], #btn-generer.pas-pret {
+      box-shadow: none;
+    }
   }
   button.secondaire {
     background: transparent; color: var(--texte); border: 1px solid var(--bord);
-    font-weight: 500; padding: 7px;
+    font-weight: 500; padding: 7px 10px;
   }
   .ligne { display: flex; gap: 8px; align-items: center; }
   .ligne > * { flex: 1; min-width: 0; }
-  #km { flex: 0 0 92px; }
+  .ligne > .serre { flex: 0 0 auto; width: auto; }
+  .champ-unite { display: flex; align-items: center; flex: 0 0 auto; width: auto; }
+  .champ-unite input { width: 76px; border-radius: 8px 0 0 8px; text-align: right; }
+  .champ-unite span {
+    padding: 8px 10px; border: 1px solid var(--bord); border-left: none;
+    border-radius: 0 8px 8px 0; background: var(--encart); color: var(--doux);
+    white-space: nowrap; align-self: stretch; display: flex; align-items: center;
+  }
   #curseur { flex: 1 1 auto; }
-  .aide { color: var(--doux); font-size: 11.5px; margin-top: 4px; }
+  .aide { color: var(--doux); font-size: 12.5px; margin: 5px 0 0; }
+  .erreur-champ { color: var(--alerte); font-size: 12.5px; margin: 5px 0 0; }
   .point { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
   .jeton {
-    width: auto; flex: 0 0 auto; padding: 5px 11px; font-size: 12px;
+    width: auto; flex: 0 0 auto; padding: 5px 11px; font-size: 13px;
     font-weight: 500; background: transparent; color: var(--texte);
     border: 1px solid var(--bord); cursor: pointer;
   }
-  .jeton.actif { border-color: var(--accent); color: var(--accent); font-weight: 700; }
-  .coord-ligne { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-                 font-size: 12.5px; overflow-wrap: anywhere; }
-  .case { display: flex; align-items: center; gap: 8px; margin: 10px 0 0;
-          font-weight: 600; font-size: 12px; cursor: pointer; }
-  .case input { width: auto; min-height: 0; margin: 0; accent-color: var(--accent); }
-  #resultats div {
-    padding: 7px 9px; border: 1px solid var(--bord); border-radius: 8px;
-    margin-top: 4px; cursor: pointer; font-size: 12.5px;
+  .jeton[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .coord-ligne { font-size: 13px; overflow-wrap: anywhere; color: var(--doux); }
+  .coord-ligne.pose { color: var(--texte); }
+  .case { display: flex; align-items: center; gap: 10px; margin: 12px 0 0;
+          font-weight: 600; font-size: 13px; cursor: pointer; }
+  .case input { width: 20px; height: 20px; min-height: 0; margin: 0; flex: 0 0 auto;
+                accent-color: var(--accent); }
+  #info-recherche:empty { display: none; }
+  #resultats { list-style: none; margin: 4px 0 0; padding: 0; }
+  #resultats button {
+    display: block; text-align: left; font-weight: 400; font-size: 13px;
+    padding: 8px 10px; margin-top: 4px; background: var(--fond);
+    color: var(--texte); border: 1px solid var(--bord); border-radius: 8px;
     overflow-wrap: anywhere;
   }
-  #resultats div:hover { border-color: var(--accent); }
+  #resultats button:hover { border-color: var(--accent); }
+  #resultats .info { color: var(--doux); font-size: 13px; margin-top: 4px; }
+  #btn-position { margin-top: 6px; }
+
+  /* --- calcul en cours --------------------------------------------------- */
+  .statut { margin: 8px 0 0; font-size: 13px; color: var(--texte); min-height: 0; }
+  .statut:empty { display: none; }
+  #barre { height: 4px; background: var(--bord);
+           border-radius: 99px; overflow: hidden; margin-top: 8px; }
+  #barre > i { display: block; height: 100%; width: 0; background: var(--accent);
+               transition: width .4s ease; }
+  #btn-annuler { margin-top: 8px; }
+  #details-journal { margin-top: 10px; font-size: 12.5px; color: var(--doux); }
+  #details-journal summary { cursor: pointer; padding: 4px 0; }
   #journal {
-    display: none; margin-top: 12px; padding: 9px 10px; font-size: 11.5px;
+    margin-top: 6px; padding: 9px 10px; font-size: 11.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     background: var(--fond); border: 1px solid var(--bord); border-radius: 8px;
     max-height: 168px; overflow-y: auto; white-space: pre-wrap; color: var(--doux);
     overscroll-behavior: contain;
   }
-  #barre { display: none; height: 4px; background: var(--bord);
-           border-radius: 99px; overflow: hidden; margin-top: 10px; }
-  #barre > i { display: block; height: 100%; width: 0; background: var(--accent);
-               transition: width .4s ease; }
-  #bilan { display: none; margin-top: 12px; }
+  #message { scroll-margin-bottom: 96px; }
+
+  /* --- resultat ---------------------------------------------------------- */
+  #bilan { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--bord);
+           scroll-margin-top: 60px; }
+  #bilan:focus { outline: none; }
+  #titre-bilan { font-size: 16px; margin: 0 0 2px; }
+  .proposition { color: var(--doux); font-size: 12.5px; margin: 0 0 8px; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 10px 0 4px; }
+  .actions .principal { grid-column: 1 / -1; }
+  .actions button { min-height: 40px; }
+  .actions .petit { font-size: 13px; }
+  .actions .secondaires { grid-column: 1 / -1; display: grid;
+                          grid-template-columns: 1fr 1fr; gap: 6px; }
+  .actions .retour { grid-column: 1 / -1; margin: 2px 0 0; font-size: 12.5px;
+                     color: var(--texte); overflow-wrap: anywhere; }
+  .actions .retour:empty { display: none; }
+  .doux { color: var(--doux); font-weight: 400; }
+
+  /* --- reperes sur la carte : sens de course et kilometres --------------- */
+  .fleche span, .borne span {
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 99px; box-shadow: 0 1px 4px rgba(0,0,0,.35);
+    font: 700 11px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .fleche span { width: 18px; height: 18px; background: #e8590c; color: #fff;
+                 border: 1.5px solid #fff; font-size: 11px; }
+  .borne span { min-width: 20px; height: 20px; padding: 0 5px; background: #fff;
+                color: #b4440a; border: 2px solid #e8590c; }
 
   /* --- profil altimetrique ---------------------------------------------- */
   .profil { display: block; width: 100%; height: auto; margin: 6px 0 2px;
@@ -204,35 +293,42 @@
                     font-variant-numeric: tabular-nums; }
   .profil .viseur { stroke: var(--texte); stroke-width: 1; opacity: .5; }
   .profil .point { fill: var(--crete); stroke: var(--fond); stroke-width: 2; }
-  .lecture { margin: 0; color: var(--doux); font-size: 11.5px;
+  .lecture { margin: 0; color: var(--doux); font-size: 12.5px;
              font-variant-numeric: tabular-nums; min-height: 1.4em; }
+  .legende-titre { margin: 6px 0 0; color: var(--doux); font-size: 12px; }
   .legende { display: flex; flex-wrap: wrap; gap: 3px 10px;
-             margin: 5px 0 0; padding: 0; list-style: none;
-             color: var(--doux); font-size: 10.5px; }
+             margin: 3px 0 0; padding: 0; list-style: none;
+             color: var(--doux); font-size: 12px; }
   .legende li { display: flex; align-items: center; gap: 4px; }
-  .pastille { width: 9px; height: 9px; border-radius: 2px; flex: 0 0 auto; }
+  .pastille { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
   .pastille.descente-forte { background: var(--descente-forte); }
   .pastille.descente { background: var(--descente); }
   .pastille.plat { background: var(--plat); }
   .pastille.montee { background: var(--montee); }
   .pastille.montee-forte { background: var(--montee-forte); }
-  #bilan table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  #bilan td { padding: 3px 0; vertical-align: top; }
-  #bilan td:first-child { color: var(--doux); padding-right: 10px; }
-  #bilan td:last-child { text-align: right; font-variant-numeric: tabular-nums;
-                         white-space: nowrap; }
-  .titre-bloc { font-weight: 600; font-size: 11px; text-transform: uppercase;
-                letter-spacing: .04em; color: var(--doux); margin: 12px 0 4px; }
-  .erreur { color: var(--alerte); font-size: 12.5px; margin-top: 10px; }
+  #bilan table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  #bilan th, #bilan td { padding: 3px 0; vertical-align: top; text-align: left; font-weight: 400; }
+  #bilan th { color: var(--doux); padding-right: 10px; }
+  #bilan td { text-align: right; font-variant-numeric: tabular-nums; }
+  .titre-bloc { font-weight: 600; font-size: 13px; color: var(--texte); margin: 14px 0 4px; }
+  .erreur { color: var(--alerte); font-size: 13px; margin: 10px 0 0;
+            background: var(--encart); border: 1px solid var(--bord);
+            border-left: 3px solid var(--alerte); border-radius: 0 8px 8px 0;
+            padding: 9px 11px; }
   .bon { color: var(--ok); }
-  .avertissement {
+  .avertissement, .alerte {
     background: var(--encart); border: 1px solid var(--bord);
     border-left: 3px solid var(--alerte); border-radius: 0 8px 8px 0;
-    padding: 9px 11px; margin: 12px 0 0; font-size: 12px; color: var(--texte);
+    padding: 9px 11px; margin: 12px 0 0; font-size: 13px; color: var(--texte);
   }
-  #pied { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--bord);
-          color: var(--doux); font-size: 11.5px; }
-  #pied a { color: var(--doux); }
+  .alerte { font-weight: 500; margin-top: 8px; }
+  .info-bloc { background: var(--encart); border: 1px solid var(--bord);
+               border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0;
+               padding: 8px 11px; margin: 8px 0 0; font-size: 12.5px; }
+  #pied { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--bord);
+          color: var(--doux); font-size: 12.5px; }
+  #pied p { margin: 0 0 6px; }
+  #pied a { color: var(--doux); display: inline-block; padding: 4px 0; min-height: 24px; }
   #sansjs { padding: 40px; max-width: 34em; margin: 0 auto; }
 
   /* --- ecrans tactiles --------------------------------------------------- */
@@ -244,10 +340,12 @@
     input, select { min-height: 44px; }
     button { min-height: 44px; }
     button.secondaire { padding: 7px 10px; }
-    .jeton { min-height: 40px; padding: 8px 14px; font-size: 13px; }
-    #resultats div { min-height: 44px; padding: 10px 10px; font-size: 13px; }
-    .case { min-height: 40px; }
-    .aide, .sous { font-size: 12.5px; }
+    .jeton { min-height: 40px; padding: 8px 14px; font-size: 14px; }
+    #resultats button { min-height: 44px; padding: 10px 10px; font-size: 14px; }
+    .case { min-height: 44px; }
+    .case input { width: 24px; height: 24px; }
+    .aide, .sous { font-size: 13.5px; }
+    #pied a { padding: 8px 0; }
   }
 
   /* --- telephone --------------------------------------------------------- */
@@ -261,6 +359,9 @@
       padding: 0 14px;
       box-shadow: 0 -6px 24px rgba(0,0,0,.22);
       display: flex; flex-direction: column;
+      /* Un champ qui recoit le focus ne doit pas finir sous le bouton colle
+         en bas de la feuille. */
+      scroll-padding-bottom: 96px;
     }
     /* Sans cela, les elements se tasseraient au lieu de faire defiler la
        feuille : c'est le propre d'une colonne flex qui deborde. */
@@ -277,7 +378,7 @@
       width: calc(100% + 28px); margin: 0 -14px 8px; padding: 14px 14px 10px;
       background: var(--fond); border: none; border-radius: 16px 16px 0 0;
       box-shadow: 0 1px 0 var(--bord);
-      color: var(--texte); font-weight: 600; font-size: 14px; text-align: left;
+      color: var(--texte); font-weight: 600; font-size: 15px; text-align: left;
       min-height: 0;
     }
     #poignee::before {
@@ -285,26 +386,39 @@
       transform: translateX(-50%); width: 40px; height: 4px;
       border-radius: 99px; background: var(--bord);
     }
+    #poignee::after {
+      content: "▾"; flex: 0 0 auto; color: var(--doux); font-size: 14px;
+    }
+    #panneau.replie #poignee::after { content: "▴"; }
     #poignee span { flex: 0 0 auto; }
     #poignee i { flex: 1; font-style: normal; color: var(--doux);
-                 font-weight: 500; font-size: 13px; text-align: right;
+                 font-weight: 500; font-size: 14px; text-align: right;
                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* Repliee, la feuille ne garde que sa poignee et, s'il y a un parcours,
+       ses boutons d'action : la carte, qui montre la boucle, reprend l'ecran. */
     #panneau.replie {
       max-height: none; overflow: visible;
-      padding-bottom: calc(6px + env(safe-area-inset-bottom));
+      padding-bottom: calc(8px + env(safe-area-inset-bottom));
     }
-    #panneau.replie > *:not(#poignee) { display: none; }
-    #panneau.replie #poignee { margin-bottom: 0; box-shadow: none; }
+    #panneau.replie > *:not(#poignee):not(#bilan) { display: none; }
+    #panneau.replie #bilan { margin: 0; padding: 0; border: none; }
+    #panneau.replie #bilan > *:not(.actions) { display: none; }
+    #panneau.replie .actions { margin: 0 0 2px; }
+    #panneau.replie .actions .secondaires { display: none; }
+    #panneau.replie #poignee { margin-bottom: 8px; box-shadow: none; }
 
-    /* Le bouton des fonds de carte occupe deja le coin haut-droit : les
-       outils se rangent dessous plutot que dessus. */
+    /* Le bouton des fonds de carte occupe deja le coin haut-droit, et la
+       feuille le bas de l'ecran : les outils prennent le coin haut-gauche,
+       ou ils restent visibles feuille ouverte, meme sur un petit ecran. */
     #outils-carte {
-      bottom: auto; top: calc(66px + env(safe-area-inset-top));
-      right: max(12px, env(safe-area-inset-right));
+      bottom: auto; right: auto;
+      top: max(12px, env(safe-area-inset-top));
+      left: max(12px, env(safe-area-inset-left));
     }
+    #outils-carte button { width: 42px; height: 42px; font-size: 19px; }
     /* Attribution et echelle passaient sous la feuille : on les remonte au
        ras de la poignee repliee, ou elles restent lisibles. */
-    .leaflet-bottom { bottom: calc(50px + env(safe-area-inset-bottom)); }
+    .leaflet-bottom { bottom: calc(var(--feuille, 50px) + 4px); }
 
     /* 16 px minimum : en dessous, iOS zoome tout seul a la saisie. */
     input, select, button { font-size: 16px; }
@@ -313,10 +427,8 @@
        ecrans, le detail reste accessible en faisant glisser. */
     #panneau { font-size: 15px; }
     h1 { font-size: 17px; }
-    .sous { margin-bottom: 9px; }
-    label { margin: 10px 0 4px; font-size: 12.5px; }
+    h2 { margin-top: 12px; }
     .point { margin-top: 5px; }
-    .case { margin-top: 8px; }
     #journal { max-height: 112px; }
     #pied { margin-top: 12px; padding-bottom: 2px; }
   }
@@ -331,46 +443,72 @@
   @media (prefers-reduced-motion: reduce) {
     * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
   }
+
+  /* --- impression -------------------------------------------------------- */
+  /* La carte d'abord, assez grande pour etre suivie sur papier, puis le
+     bilan. Les commandes, qui ne servent a rien sur une feuille, disparaissent.
+     La classe est posee avant l'impression, pour que Leaflet redimensionne la
+     carte et charge ses tuiles avant que la page parte a l'imprimante. */
+  body.impression { overflow: visible; height: auto; display: flex; flex-direction: column; }
+  body.impression #carte { position: relative; inset: auto; order: -1;
+                           width: 100%; height: 125mm; }
+  body.impression #panneau {
+    position: static; width: auto; max-width: none; max-height: none;
+    overflow: visible; box-shadow: none; border: none; padding: 8px 0 0;
+    background: none; backdrop-filter: none; display: block;
+  }
+  body.impression #panneau > *:not(#bilan):not(#pied),
+  body.impression #outils-carte, body.impression .leaflet-control-layers,
+  body.impression #pied p:last-child { display: none !important; }
+  body.impression #bilan { display: block !important; border: none;
+                           margin: 0; padding: 0; }
+  body.impression #bilan > * { display: revert !important; }
+  body.impression #bilan > .actions, body.impression #bilan > .aide-gpx,
+  body.impression #bilan .lecture { display: none !important; }
+  body.impression #bilan table { font-size: 12px; }
+  @media print {
+    @page { margin: 12mm; }
+    html, body { height: auto !important; overflow: visible !important; }
+    body { background: #fff; }
+  }
 </style>
 </head>
 <body>
-<div id="carte"></div>
-
-<div id="outils-carte">
-  <button id="zoom-plus" type="button" aria-label="Zoomer">+</button>
-  <button id="zoom-moins" type="button" aria-label="Dézoomer">&minus;</button>
-  <button id="recentrer" type="button" aria-label="Recentrer sur le parcours"
-          title="Recentrer">&#9678;</button>
-</div>
-
-<div id="panneau">
+<!-- Le panneau vient avant la carte dans la page : au clavier et au lecteur
+     d'ecran, on arrive d'abord sur les reglages, pas sur sept commandes de
+     carte. A l'ecran, il reste pose par-dessus la carte. -->
+<div id="panneau" role="region" aria-label="Réglages et résultat">
   <button id="poignee" type="button" aria-expanded="true" aria-controls="panneau">
-    <span>Réglages</span><i id="resume"></i>
+    <span id="poignee-titre">Réglages</span><i id="resume"></i>
   </button>
-  <h1>Où pars-tu ?</h1>
-  <p class="sous">Clique sur la carte, ou fais glisser le marqueur. Zoome à fond
-     pour le poser au bon endroit.</p>
 
+  <h1>Générateur de boucles</h1>
+  <p class="sous">Une boucle de course à pied à la bonne distance, sans
+     aller-retour, depuis le point de ton choix.</p>
+
+  <h2 id="titre-depart">1. Où pars-tu ?</h2>
   <label for="q">Chercher une adresse</label>
   <div class="ligne">
-    <input id="q" placeholder="ville, rue, lieu-dit…" autocomplete="off"
-           aria-label="Chercher une adresse">
-    <button class="secondaire" id="btn-chercher" style="flex:0 0 auto;width:auto">
-      Chercher</button>
+    <input id="q" type="search" placeholder="ville, rue, lieu-dit…" autocomplete="off"
+           enterkeyhint="search">
+    <button class="secondaire serre" id="btn-chercher" type="button">Chercher</button>
   </div>
-  <div class="ligne" style="margin-top:6px">
-    <button class="secondaire" id="btn-position">Utiliser ma position</button>
-  </div>
-  <div id="resultats"></div>
+  <p class="aide" id="info-recherche" role="status" aria-live="polite"></p>
+  <ul id="resultats" aria-label="Adresses trouvées"></ul>
+  <button class="secondaire" id="btn-position" type="button">Utiliser ma position</button>
+  <p class="aide">Ou touche la carte à l'endroit du départ. Tu pourras ensuite
+     faire glisser le marqueur.</p>
 
-  <label>Points du parcours</label>
+  <p class="etiquette" id="titre-points">Points du parcours</p>
   <div class="point">
-    <button class="jeton actif" id="jeton-depart" type="button">Départ</button>
-    <span class="coord-ligne"><b id="lat">--</b>, <b id="lon">--</b></span>
+    <button class="jeton" id="jeton-depart" type="button" aria-pressed="true"
+            aria-describedby="coord-depart">Départ</button>
+    <span class="coord-ligne" id="coord-depart">pas encore posé</span>
   </div>
   <div class="point" id="bloc-arrivee" hidden>
-    <button class="jeton" id="jeton-arrivee" type="button">Arrivée</button>
-    <span class="coord-ligne"><b id="lat2">--</b>, <b id="lon2">--</b></span>
+    <button class="jeton" id="jeton-arrivee" type="button" aria-pressed="false"
+            aria-describedby="coord-arrivee">Arrivée</button>
+    <span class="coord-ligne" id="coord-arrivee">pas encore posée</span>
   </div>
   <label class="case">
     <input type="checkbox" id="case-arrivee">
@@ -378,45 +516,88 @@
   </label>
   <p class="aide" id="precision"></p>
 
-  <label for="km">Distance souhaitée</label>
+  <h2><label for="km">2. Quelle distance ?</label></h2>
   <div class="ligne">
-    <input id="km" type="number" min="1" max="150" step="0.1" value="7">
-    <input id="curseur" type="range" min="1" max="80" step="0.5" value="7"
-           aria-label="Distance en kilomètres">
+    <div class="champ-unite">
+      <input id="km" type="text" inputmode="decimal" autocomplete="off" value="7"
+             aria-describedby="aide-km erreur-km">
+      <span aria-hidden="true">km</span>
+    </div>
+    <!-- Doublon du champ, pour le pouce : au clavier et a la synthese vocale,
+         le champ suffit. -->
+    <input id="curseur" type="range" min="1" max="42" step="0.5" value="7"
+           aria-hidden="true" tabindex="-1">
   </div>
-  <p class="aide">Jamais plus de 0,5 % de moins que demandé, au plus 5 % de
-     plus : mieux vaut 500 m de trop que 50 de moins. Si aucune boucle ne peut
-     vraiment tenir la distance, un parcours plus court est proposé, à faire
-     plusieurs fois.</p>
+  <p class="erreur-champ" id="erreur-km" hidden></p>
+  <p class="aide" id="aide-km">En kilomètres. Le parcours fait au moins cette
+     distance, et au plus 5 % de plus.</p>
 
-  <label for="niveau">Exigence de praticabilité</label>
-  <select id="niveau">
-    <option value="strict">Stricte — bitume et stabilisé uniquement</option>
-    <option value="normal" selected>Normale — chemins entretenus et documentés</option>
-    <option value="tolerant">Tolérante — sentiers non documentés, routes sans trottoir</option>
+  <h2 id="titre-preferences">3. Tes préférences</h2>
+  <label for="niveau">Chemins</label>
+  <select id="niveau" aria-describedby="aide-niveau">
+    <option value="strict">Bitume et stabilisé seulement</option>
+    <option value="normal" selected>Chemins entretenus (conseillé)</option>
+    <option value="tolerant">Tous les sentiers, même mal décrits</option>
   </select>
+  <p class="aide" id="aide-niveau"></p>
 
-  <button id="btn-generer">Générer le parcours</button>
-  <div id="barre"><i></i></div>
-  <div id="journal"></div>
-  <div id="bilan"></div>
-  <div id="message"></div>
+  <label for="relief">Dénivelé</label>
+  <select id="relief" aria-describedby="aide-relief">
+    <option value="libre" selected>Peu importe</option>
+    <option value="plat">Le plus plat possible</option>
+    <option value="cible">Viser un dénivelé précis</option>
+    <option value="max">Le plus de dénivelé possible</option>
+  </select>
+  <div id="bloc-dplus" hidden>
+    <label for="dplus">Dénivelé positif visé, pour toute la sortie</label>
+    <div class="champ-unite">
+      <input id="dplus" type="text" inputmode="numeric" autocomplete="off" value="150"
+             aria-describedby="erreur-dplus">
+      <span aria-hidden="true">m D+</span>
+    </div>
+    <p class="erreur-champ" id="erreur-dplus" hidden></p>
+  </div>
+  <p class="aide" id="aide-relief"></p>
+
+  <button id="btn-generer" type="button">Générer le parcours</button>
+  <p id="statut" class="statut" role="status" aria-live="polite"></p>
+  <div id="barre" hidden aria-hidden="true"><i></i></div>
+  <button id="btn-annuler" class="secondaire" type="button" hidden>Annuler le calcul</button>
+  <div id="message" role="alert"></div>
+
+  <section id="bilan" hidden tabindex="-1" aria-labelledby="titre-bilan"></section>
+
+  <details id="details-journal" hidden>
+    <summary>Détails techniques du calcul</summary>
+    <div id="journal"></div>
+  </details>
 
   <div id="pied">
-    <p style="margin:0 0 6px">Là où les deux trottoirs d'une rue sont
-       cartographiés, le parcours prend celui de gauche, face au trafic. Ailleurs
-       la carte ne décrit qu'un axe : c'est à toi de courir du bon côté.</p>
-    <p style="margin:0 0 6px">Tout est calculé dans ton navigateur. Aucune donnée
-       n'est envoyée à l'éditeur du site.</p>
-    <p style="margin:0 0 6px">Fond de carte et données &copy; les
+    <p>Là où les deux trottoirs d'une rue sont cartographiés, le parcours prend
+       celui de gauche, face au trafic. Ailleurs la carte ne décrit qu'un axe :
+       c'est à toi de courir du bon côté.</p>
+    <p>Tout est calculé dans ton navigateur. Aucune donnée n'est envoyée à
+       l'éditeur du site.</p>
+    <p>Fond de carte et données &copy; les
        contributeurs <a href="https://www.openstreetmap.org/copyright"
        >OpenStreetMap</a>.</p>
-    <p style="margin:0">
+    <p>
       <a href="./mentions-legales.html">Mentions légales</a> ·
       <a href="https://github.com/mevennou/genere-boucle">Code source</a> ·
-      <a href="#" id="btn-oublier">Effacer mes réglages</a>
+      <a href="#" id="btn-oublier" role="button">Effacer mes réglages</a>
     </p>
   </div>
+</div>
+
+<div id="carte" role="region" aria-label="Carte. Touche-la pour poser le départ."></div>
+
+<div id="outils-carte">
+  <button id="zoom-plus" type="button" aria-label="Zoomer">+</button>
+  <button id="zoom-moins" type="button" aria-label="Dézoomer">&minus;</button>
+  <button id="recentrer" type="button" aria-label="Recentrer sur le parcours"
+          title="Recentrer">&#9678;</button>
+  <button id="suivre" type="button" aria-pressed="false"
+          aria-label="Me situer sur la carte" title="Me situer sur la carte">&#10148;</button>
 </div>
 
 <noscript>

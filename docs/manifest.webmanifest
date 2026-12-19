@@ -1,0 +1,17 @@
+{
+  "name": "Générateur de boucles de course à pied",
+  "short_name": "Boucles",
+  "description": "Une boucle de course à pied à la distance voulue, sans aller-retour, calculée dans le navigateur à partir d'OpenStreetMap.",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1f6feb",
+  "icons": [
+    { "src": "icone.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icone-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icone-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

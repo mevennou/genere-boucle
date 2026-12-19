@@ -63,8 +63,11 @@ test("les seuls appels externes sont ceux qui sont declares", () => {
   // Tout ce qui ressemble a une adresse n'est pas un appel : un espace de
   // noms XML et une URL de licence sont des identifiants, ecrits dans un
   // fichier GPX ou dans un lien, jamais demandes par le navigateur.
+  // L'adresse du site lui-meme (canonique, apercu pour les reseaux sociaux)
+  // est dans le meme cas : ce sont les reseaux qui la lisent, pas la page.
   const identifiants = ["www.topografix.com", "www.w3.org",
-                        "opendatacommons.org", "creativecommons.org"];
+                        "opendatacommons.org", "creativecommons.org",
+                        "mevennou.github.io"];
   const trouves = new Set();
   for (const source of [toutLeJS, html]) {
     for (const m of source.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)) {
@@ -251,4 +254,30 @@ test("le controle anti-doublement est bien branche", () => {
   const routage = lit(join("js", "routage.js"));
   assert.ok(routage.includes("this.couloir[indexArete]"),
     "la penalite doit raisonner par couloir");
+});
+
+test("les fichiers annonces par la page existent", () => {
+  // Icone, manifeste, apercu pour les reseaux : un lien mort ne casse rien a
+  // l'ecran, il ne se voit qu'au partage ou a l'installation. D'ou ce test.
+  for (const m of html.matchAll(/(?:href|content)="(?:https:\/\/mevennou\.github\.io\/genere-boucle\/|\.\/)([^"#?]+\.(?:svg|png|webmanifest|html))"/g)) {
+    assert.ok(existsSync(join(SITE, m[1])), `${m[1]} est annonce par la page mais absent`);
+  }
+  const manifeste = JSON.parse(lit("manifest.webmanifest"));
+  assert.equal(manifeste.lang, "fr");
+  for (const icone of manifeste.icons) {
+    assert.ok(existsSync(join(SITE, icone.src)), `icone ${icone.src} absente`);
+  }
+});
+
+test("la politique de securite du contenu n'autorise que les services declares", () => {
+  const csp = (html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/) || [])[1];
+  assert.ok(csp, "la page doit declarer une politique de securite du contenu");
+  assert.match(csp, /script-src 'self'(;|$)/, "aucun script d'ailleurs, aucun script en ligne");
+  assert.match(csp, /object-src 'none'/);
+  // Chaque service que le code appelle doit y figurer, sinon le navigateur
+  // le bloquera : c'est ce qu'il faut verifier avant chaque ajout.
+  for (const hote of ["overpass.openstreetmap.fr", "overpass.kumi.systems", "overpass-api.de",
+                      "nominatim.openstreetmap.org", "s3.amazonaws.com", "tile.openstreetmap.org"]) {
+    assert.ok(csp.includes(hote), `${hote} absent de la politique de securite`);
+  }
 });
