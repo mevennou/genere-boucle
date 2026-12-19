@@ -63,8 +63,11 @@ test("les seuls appels externes sont ceux qui sont declares", () => {
   // Tout ce qui ressemble a une adresse n'est pas un appel : un espace de
   // noms XML et une URL de licence sont des identifiants, ecrits dans un
   // fichier GPX ou dans un lien, jamais demandes par le navigateur.
+  // L'adresse du site lui-meme (canonique, apercu pour les reseaux sociaux)
+  // est dans le meme cas : ce sont les reseaux qui la lisent, pas la page.
   const identifiants = ["www.topografix.com", "www.w3.org",
-                        "opendatacommons.org", "creativecommons.org"];
+                        "opendatacommons.org", "creativecommons.org",
+                        "mevennou.github.io"];
   const trouves = new Set();
   for (const source of [toutLeJS, html]) {
     for (const m of source.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)) {
@@ -190,6 +193,40 @@ test("aucune cle d'API ni secret dans le depot", () => {
   }
 });
 
+test("le contour des champs se voit, dans les deux themes", () => {
+  // WCAG 1.4.11 : un champ de saisie n'a que son contour pour se montrer, il
+  // lui faut 3:1 sur le fond. Releve en visite : 1,25:1 en clair, 1,36:1 en
+  // sombre, des champs qu'on devine plus qu'on ne les voit.
+  const luminance = (hex) => {
+    const [r, g, b] = hex.match(/[0-9a-f]{2}/gi).map((x) => parseInt(x, 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contraste = (a, b) => {
+    const [haut, bas] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (haut + 0.05) / (bas + 0.05);
+  };
+  const themes = [...html.matchAll(/:root\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.equal(themes.length, 2, "un theme clair et un theme sombre");
+  for (const theme of themes) {
+    const jeton = (nom) => (new RegExp(`--${nom}:\\s*(#[0-9a-f]{6})`, "i").exec(theme) || [])[1];
+    const bord = jeton("bord-champ");
+    assert.ok(bord, "chaque theme definit --bord-champ");
+    for (const fond of ["fond", "encart"]) {
+      const r = contraste(bord, jeton(fond));
+      assert.ok(r >= 3, `--bord-champ ${bord} sur --${fond} ${jeton(fond)} : ${r.toFixed(2)}:1`);
+    }
+  }
+  // Les champs, et les commandes du panneau qui n'ont pas de fond plein.
+  for (const regle of ["input, select, button", ".champ-unite span", "button.secondaire",
+                       ".jeton", "#resultats button"]) {
+    const echappee = regle.replace(/[.#]/g, "\\$&");
+    const bloc = new RegExp(`\\n\\s*${echappee} \\{[^}]*\\}`).exec(html);
+    assert.ok(bloc, `regle introuvable : ${regle}`);
+    assert.match(bloc[0], /border: 1px solid var\(--bord-champ\)/, regle);
+  }
+});
+
 test("les commandes de carte ne repassent pas sous le panneau", () => {
   const app = lit(join("js", "app.js"));
   // Les boutons natifs de Leaflet se placent en haut a gauche, exactement la
@@ -251,4 +288,30 @@ test("le controle anti-doublement est bien branche", () => {
   const routage = lit(join("js", "routage.js"));
   assert.ok(routage.includes("this.couloir[indexArete]"),
     "la penalite doit raisonner par couloir");
+});
+
+test("les fichiers annonces par la page existent", () => {
+  // Icone, manifeste, apercu pour les reseaux : un lien mort ne casse rien a
+  // l'ecran, il ne se voit qu'au partage ou a l'installation. D'ou ce test.
+  for (const m of html.matchAll(/(?:href|content)="(?:https:\/\/mevennou\.github\.io\/genere-boucle\/|\.\/)([^"#?]+\.(?:svg|png|webmanifest|html))"/g)) {
+    assert.ok(existsSync(join(SITE, m[1])), `${m[1]} est annonce par la page mais absent`);
+  }
+  const manifeste = JSON.parse(lit("manifest.webmanifest"));
+  assert.equal(manifeste.lang, "fr");
+  for (const icone of manifeste.icons) {
+    assert.ok(existsSync(join(SITE, icone.src)), `icone ${icone.src} absente`);
+  }
+});
+
+test("la politique de securite du contenu n'autorise que les services declares", () => {
+  const csp = (html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/) || [])[1];
+  assert.ok(csp, "la page doit declarer une politique de securite du contenu");
+  assert.match(csp, /script-src 'self'(;|$)/, "aucun script d'ailleurs, aucun script en ligne");
+  assert.match(csp, /object-src 'none'/);
+  // Chaque service que le code appelle doit y figurer, sinon le navigateur
+  // le bloquera : c'est ce qu'il faut verifier avant chaque ajout.
+  for (const hote of ["overpass.openstreetmap.fr", "overpass.kumi.systems", "overpass-api.de",
+                      "nominatim.openstreetmap.org", "s3.amazonaws.com", "tile.openstreetmap.org"]) {
+    assert.ok(csp.includes(hote), `${hote} absent de la politique de securite`);
+  }
 });

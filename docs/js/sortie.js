@@ -28,8 +28,12 @@ const echappe = (texte) => String(texte)
  * GPX 1.1. Le bloc <copyright> fait voyager l'attribution ODbL avec le
  * fichier, et pas seulement avec le site : la trace derive des donnees
  * OpenStreetMap, y compris une fois importee dans une montre.
+ *
+ * `altitudes`, quand le relief a pu etre lu, donne l'altitude de chaque
+ * point : une montre en tire le denivele restant. Un point sans altitude
+ * connue reste sans <ele> plutot que d'en recevoir une inventee.
  */
-export function ecritGPX(points, nom) {
+export function ecritGPX(points, nom, { altitudes = null, description = "" } = {}) {
   const lignes = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<gpx version="1.1" creator="generateur-boucle-gpx"',
@@ -39,6 +43,7 @@ export function ecritGPX(points, nom) {
     + ' http://www.topografix.com/GPX/1/1/gpx.xsd">',
     "  <metadata>",
     `    <name>${echappe(nom)}</name>`,
+    ...(description ? [`    <desc>${echappe(description)}</desc>`] : []),
     '    <copyright author="OpenStreetMap contributors">',
     "      <license>https://opendatacommons.org/licenses/odbl/</license>",
     "    </copyright>",
@@ -47,9 +52,13 @@ export function ecritGPX(points, nom) {
     `    <name>${echappe(nom)}</name>`,
     "    <trkseg>",
   ];
-  for (const [lat, lon] of points) {
-    lignes.push(`      <trkpt lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}"></trkpt>`);
-  }
+  points.forEach(([lat, lon], i) => {
+    const altitude = altitudes ? altitudes[i] : null;
+    lignes.push(`      <trkpt lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}">`
+      + (typeof altitude === "number" && Number.isFinite(altitude)
+         ? `<ele>${altitude.toFixed(1)}</ele>` : "")
+      + "</trkpt>");
+  });
   lignes.push("    </trkseg>", "  </trk>", "</gpx>", "");
   return lignes.join("\n");
 }
@@ -71,7 +80,11 @@ export function nomHorodate(km, date = new Date()) {
   return `${d}_${km.toFixed(1)}km.gpx`;
 }
 
-/** `tours` > 1 : le fichier ne contient qu'un tour, `km` est sa longueur. */
+/**
+ * `km` est la distance obtenue, pas celle demandee : c'est elle que la montre
+ * affichera, et le nom ne doit pas la contredire. `tours` > 1 : le fichier ne
+ * contient qu'un tour, `km` est sa longueur.
+ */
 export function nomTrace(km, boucle = true, date = new Date(), tours = 1) {
   const d = `${deuxChiffres(date.getDate())}/${deuxChiffres(date.getMonth() + 1)}/`
           + date.getFullYear();

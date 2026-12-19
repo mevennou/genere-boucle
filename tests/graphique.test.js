@@ -148,3 +148,11 @@ test("profil : sans donnees, pas de graphique vide", () => {
   assert.equal(svgProfil(null), "");
   assert.equal(svgProfil({ altitudes: [], distances: [], pentes: [] }), "");
 });
+
+test("la crete est une liste de coordonnees, seule syntaxe qu'accepte <polyline>", () => {
+  // Defaut constate : les points etaient joints par « L », syntaxe des
+  // chemins ; le navigateur rejetait l'attribut et la courbe ne s'affichait
+  // pas. Les tests qui n'extrayaient que les nombres ne le voyaient pas.
+  const points = svgProfil(profilType()).match(/class="crete" points="([^"]+)"/)[1];
+  assert.match(points, /^-?\d+(\.\d+)?,-?\d+(\.\d+)?( -?\d+(\.\d+)?,-?\d+(\.\d+)?)*$/);
+});

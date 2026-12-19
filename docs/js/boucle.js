@@ -88,6 +88,40 @@ export function noteBoucle(longueur, repetee, cibleM, tolerance, virages = 0.0) 
   return [1, erreur, part, virages];
 }
 
+/**
+ * Terme de denivele, pour une boucle qui tient deja la distance. Il prend
+ * place apres la repetition et avant l'ecart de distance : ne jamais repasser
+ * par les memes voies reste la promesse premiere, mais entre deux boucles
+ * propres a la bonne longueur, c'est le relief demande qui decide.
+ *
+ * Le denivele se compare par paliers — cinq metres, ou quatre pour cent de
+ * la valeur visee — pour ne pas departager sur le bruit du modele de terrain :
+ * deux boucles a +148 et +151 m sont a egalite, et la distance tranche.
+ */
+export function termeRelief(objectif, montee) {
+  if (objectif.mode === "plat") return Math.round(montee / 5);
+  if (objectif.mode === "max") return -Math.round(montee / 5);
+  const pas = Math.max(5, objectif.cible * 0.04);
+  return Math.round(Math.abs(montee - objectif.cible) / pas);
+}
+
+/** Note d'une boucle a laquelle s'ajoute le terme de relief, s'il compte. */
+export function noteAvecRelief(note, terme) {
+  // Hors tolerance de distance, le relief ne rachete rien : seule la
+  // distance compte, comme sans objectif de denivele.
+  if (note[0] !== 0) return note;
+  // La repetition se compte ici par paliers d'un pour cent plutot que d'un
+  // demi, et le premier va jusqu'a trois quarts de pour cent : vingt metres
+  // repasses sur huit kilometres ne doivent pas l'emporter sur le relief
+  // qu'on a demande. Un arrondi au plus proche aurait mis la marche a un
+  // quart de pour cent, et quinze metres battaient vingt-sept. Au-dela, la
+  // repetition reste premiere.
+  return [0, Math.floor(note[1] / 2), terme, note[2], note[3]];
+}
+
+/** Virages serres d'une note, quelle qu'en soit la forme : toujours en dernier. */
+export const viragesDe = (note) => note[note.length - 1];
+
 /** Comparaison lexicographique, equivalent de la comparaison de tuples. */
 export function compareNote(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -325,7 +359,8 @@ function assemble(routeur, etapes, cibleM) {
  */
 export function chercheBoucle(routeur, aretes, lat, lon, indexSpatial, depart,
                               latD, lonD, cibleM, cap, sommets, iterations,
-                              tolerance, variantes = null, excentre = false) {
+                              tolerance, variantes = null, excentre = false,
+                              noter = null) {
   const rayonIdeal = cibleM / (2 * sommets * Math.sin(Math.PI / sommets));
   let bas = rayonIdeal * 0.25, haut = rayonIdeal * 1.60;
   let meilleur = null;
@@ -340,8 +375,9 @@ export function chercheBoucle(routeur, aretes, lat, lon, indexSpatial, depart,
                                   excentre);
     if (essai === null) { haut = rayon; continue; }
     const [longueur, repetee, trajet] = essai;
-    const note = noteBoucle(longueur, repetee, cibleM, tolerance,
-                            viragesSerres(trajet, aretes, lat, lon, longueur));
+    let note = noteBoucle(longueur, repetee, cibleM, tolerance,
+                          viragesSerres(trajet, aretes, lat, lon, longueur));
+    if (noter) note = noter(note, trajet);
     const essaiNote = [note, longueur, repetee, trajet, sommets, cap, rayon,
                        excentre];
     // Toutes les tentatives valides sont conservees, pas seulement la
@@ -357,7 +393,7 @@ export function chercheBoucle(routeur, aretes, lat, lon, indexSpatial, depart,
 /** Balayage fin d'orientation et de rayon autour de la meilleure boucle. */
 export function affineBoucle(routeur, aretes, lat, lon, indexSpatial, depart,
                              latD, lonD, cibleM, tolerance, repetitionMax,
-                             meilleur, variantes = null) {
+                             meilleur, variantes = null, noter = null) {
   const sommets = meilleur[4], cap = meilleur[5], rayon = meilleur[6];
   const excentre = meilleur[7];
   for (const decalage of [-9.0, -6.0, -3.0, 3.0, 6.0, 9.0, 0.0]) {
@@ -370,8 +406,9 @@ export function affineBoucle(routeur, aretes, lat, lon, indexSpatial, depart,
       if (essai === null) continue;
       const [longueur, repetee, trajet] = essai;
       if (longueur && repetee / longueur > repetitionMax) continue;
-      const note = noteBoucle(longueur, repetee, cibleM, tolerance,
-                              viragesSerres(trajet, aretes, lat, lon, longueur));
+      let note = noteBoucle(longueur, repetee, cibleM, tolerance,
+                            viragesSerres(trajet, aretes, lat, lon, longueur));
+      if (noter) note = noter(note, trajet);
       const essaiNote = [note, longueur, repetee, trajet, sommets, nouveauCap,
                          rayon * facteur, excentre];
       if (variantes) variantes.push(essaiNote);
@@ -413,7 +450,8 @@ export function construitTrajet(routeur, aretes, indexSpatial, depart, arrivee,
 
 export function chercheTrajet(routeur, aretes, lat, lon, indexSpatial, depart, arrivee,
                               departLL, arriveeLL, cibleM, nombre, cote,
-                              iterations, tolerance, variantes = null) {
+                              iterations, tolerance, variantes = null,
+                              noter = null) {
   const corde = distanceHaversine(departLL[0], departLL[1], arriveeLL[0], arriveeLL[1]);
   const reste = Math.max(0.0, Math.pow(cibleM / 2.0, 2) - Math.pow(corde / 2.0, 2));
   let bas = 0.0, haut = Math.sqrt(reste) * 1.7 + 300.0;
@@ -427,8 +465,9 @@ export function chercheTrajet(routeur, aretes, lat, lon, indexSpatial, depart, a
                                   cibleM);
     if (essai === null) { haut = hauteur; continue; }
     const [longueur, repetee, trajet] = essai;
-    const note = noteBoucle(longueur, repetee, cibleM, tolerance,
-                            viragesSerres(trajet, aretes, lat, lon, longueur));
+    let note = noteBoucle(longueur, repetee, cibleM, tolerance,
+                          viragesSerres(trajet, aretes, lat, lon, longueur));
+    if (noter) note = noter(note, trajet);
     const essaiNote = [note, longueur, repetee, trajet, nombre, cote, hauteur];
     if (variantes) variantes.push(essaiNote);
     if (meilleur === null || compareNote(note, meilleur[0]) < 0) meilleur = essaiNote;
@@ -439,7 +478,8 @@ export function chercheTrajet(routeur, aretes, lat, lon, indexSpatial, depart, a
 
 export function affineTrajet(routeur, aretes, lat, lon, indexSpatial, depart, arrivee,
                              departLL, arriveeLL, cibleM, tolerance,
-                             repetitionMax, meilleur, variantes = null) {
+                             repetitionMax, meilleur, variantes = null,
+                             noter = null) {
   const nombre = meilleur[4], cote = meilleur[5], hauteur = meilleur[6];
   for (const facteur of [0.84, 0.88, 0.92, 0.96, 1.04, 1.08, 1.12, 1.16]) {
     const essai = construitTrajet(routeur, aretes, indexSpatial, depart, arrivee,
@@ -448,8 +488,9 @@ export function affineTrajet(routeur, aretes, lat, lon, indexSpatial, depart, ar
     if (essai === null) continue;
     const [longueur, repetee, trajet] = essai;
     if (longueur && repetee / longueur > repetitionMax) continue;
-    const note = noteBoucle(longueur, repetee, cibleM, tolerance,
-                            viragesSerres(trajet, aretes, lat, lon, longueur));
+    let note = noteBoucle(longueur, repetee, cibleM, tolerance,
+                          viragesSerres(trajet, aretes, lat, lon, longueur));
+    if (noter) note = noter(note, trajet);
     const essaiNote = [note, longueur, repetee, trajet, nombre, cote,
                        hauteur * facteur];
     if (variantes) variantes.push(essaiNote);

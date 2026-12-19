@@ -18,7 +18,15 @@ const MAGASIN = "overpass";
 const PEREMPTION = 1000 * 60 * 60 * 24 * 30;      // 30 jours
 
 // --- cache ----------------------------------------------------------------
+// Une seule connexion pour toute la session : en ouvrir une a chaque lecture
+// et chaque ecriture, sans jamais les fermer, les laissait s'accumuler.
+let base = null;
 function ouvreBase() {
+  if (!base) base = ouvreNouvelleBase();
+  return base;
+}
+
+function ouvreNouvelleBase() {
   return new Promise((resoudre, rejeter) => {
     if (typeof indexedDB === "undefined") return resoudre(null);
     const demande = indexedDB.open(BASE, 1);
@@ -26,7 +34,11 @@ function ouvreBase() {
       const base = demande.result;
       if (!base.objectStoreNames.contains(MAGASIN)) base.createObjectStore(MAGASIN);
     };
-    demande.onsuccess = () => resoudre(demande.result);
+    demande.onsuccess = () => {
+      // Une autre version de la page qui met la base a jour : on la libere.
+      demande.result.onversionchange = () => { demande.result.close(); base = null; };
+      resoudre(demande.result);
+    };
     demande.onerror = () => resoudre(null);       // sans cache, on continue
     setTimeout(() => resoudre(null), 3000);
   });
@@ -61,7 +73,13 @@ async function ecritCache(cle, elements) {
 export async function videCache() {
   const base = await ouvreBase();
   if (!base) return;
-  base.transaction(MAGASIN, "readwrite").objectStore(MAGASIN).clear();
+  // On attend la fin de la transaction : l'interface n'annonce le cache vide
+  // qu'une fois qu'il l'est vraiment.
+  await new Promise((fini) => {
+    const transaction = base.transaction(MAGASIN, "readwrite");
+    transaction.objectStore(MAGASIN).clear();
+    transaction.oncomplete = transaction.onerror = transaction.onabort = () => fini();
+  });
 }
 
 // --- interrogation --------------------------------------------------------
@@ -125,10 +143,10 @@ async function interroge(requete, cle, rafraichir, libelle, journal,
         else if (termines >= lances) {
           fini = true;
           rejeter(new DonneesIndisponibles(
-            "Impossible de recuperer les donnees OpenStreetMap "
-            + `(${echecs.join(" ; ")}). La praticabilite ne peut pas etre `
-            + "verifiee sans elles : aucun trace ne sera genere plutot qu'un "
-            + "trace non verifie. Reessayer dans une minute."));
+            "Les serveurs d'OpenStreetMap ne répondent pas pour l'instant. "
+            + "Sans leurs données, impossible de vérifier que les chemins sont "
+            + "praticables : mieux vaut aucun tracé qu'un tracé non vérifié. "
+            + `Réessaie dans une minute. (Détail : ${echecs.join(" ; ")}.)`));
         }
       });
   };
@@ -177,7 +195,9 @@ export function sourceOverpass() {
           exigeElements: true });
       const voies = elements.filter((e) => e.type === "way");
       if (!voies.length) {
-        throw new DonneesIndisponibles("Aucune voie trouvee autour de ce point.");
+        throw new DonneesIndisponibles(
+          "Aucune rue ni aucun chemin trouvé autour de ce point : il est "
+          + "peut-être en mer, ou hors de la zone couverte par la carte.");
       }
       return voies;
     },

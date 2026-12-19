@@ -55,11 +55,11 @@ export const COTES_PIETONS = ens("yes", "both", "left", "right", "separate");
 export const VITESSE_DANGEREUSE = 70;
 
 export const LIBELLES_QUALITE = {
-  balise: "itineraire balise",
-  dure: "revetement dur",
-  meuble: "terre / stabilise",
+  balise: "itinéraire balisé",
+  dure: "revêtement dur",
+  meuble: "terre / stabilisé",
   voirie: "trottoir / rue",
-  inconnue: "chemin nomme ou eclaire",
+  inconnue: "chemin nommé ou éclairé",
 };
 
 // Python : float(str(valeur).split()[0].replace(",", ".")), qui echoue sur

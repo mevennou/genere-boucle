@@ -67,8 +67,10 @@ export function svgProfil(profil, { titre = "Profil du parcours" } = {}) {
     }
   }
 
+  // Un <polyline> prend une simple liste de coordonnees : la syntaxe des
+  // chemins (« L ») y est refusee, et la courbe ne s'affichait pas du tout.
   const ligne = altitudes
-    .map((a, i) => `${arrondi(px(distances[i]))} ${arrondi(py(a))}`).join(" L");
+    .map((a, i) => `${arrondi(px(distances[i]))},${arrondi(py(a))}`).join(" ");
 
   // Deux reperes d'altitude seulement : la courbe est le sujet, pas la grille.
   const reperes = [maxi, mini].map((a) => `<line class="grille" x1="${TRACE.x0}" `
