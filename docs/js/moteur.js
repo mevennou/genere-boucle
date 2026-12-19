@@ -12,8 +12,10 @@ import { Routeur } from "./routage.js";
 import {
   chercheBoucle, affineBoucle, chercheTrajet, affineTrajet,
   polyligneDuTrajet, viragesSerres, compareNote, ecartDistance,
+  termeRelief, noteAvecRelief, viragesDe,
 } from "./boucle.js";
 import { repartition, allege } from "./sortie.js";
+import { echantillonne, denivele } from "./altitude.js";
 import { detecteCorridors } from "./corridors.js";
 import { mesureDoublement, mesureBouclettes } from "./controle.js";
 
@@ -78,6 +80,140 @@ const CANDIDATS_EXAMINES = 120;
 // deux points proches sans se refermer en lacets.
 const POINTS_DE_PASSAGE = [1, 2, 3, 4, 5, 6];
 
+// Deux traces qui partagent plus de la moitie de leur dessin ne sont pas deux
+// boucles differentes : « autre boucle » doit montrer autre chose que la meme
+// avec deux rues de decalage. Le dessin se compare par cases de 50 m.
+const RESSEMBLANCE_MAX = 0.5;
+const CASE_SIGNATURE = 50;
+
+// Surcout de pente quand on cherche le plat, rabais quand on cherche le
+// relief : un troncon a 5 % de pente moyenne coute 40 % de plus, ou 30 % de
+// moins. Une preference de trajet, pas un interdit : la distance et l'absence
+// d'aller-retour passent toujours avant.
+const POIDS_PENTE = 8;
+
+// Portion longee de plus que le trace le moins defectueux qu'on accepte pour
+// mieux tenir le denivele demande : une centaine de metres le long d'une rue
+// deja courue, contre une boucle qui monte vraiment, ou qui reste a plat.
+const margeRelief = (cibleM) => Math.max(100, cibleM * 0.02);
+
+// Ecart au denivele vise au-dela duquel une seconde recherche est lancee,
+// orientee vers les pentes ou loin d'elles.
+const RELIEF_TROP_BAS = 0.8;
+const RELIEF_TROP_HAUT = 1.25;
+
+/** Objectif de denivele normalise, ou null s'il n'y en a pas. */
+export function objectifRelief(relief) {
+  if (!relief) return null;
+  if (relief.mode === "plat" || relief.mode === "max") return { mode: relief.mode };
+  if (relief.mode === "cible") {
+    const cible = Number(relief.cible);
+    return cible >= 0 && Number.isFinite(cible) ? { mode: "cible", cible } : null;
+  }
+  return null;
+}
+
+/**
+ * Denivele positif d'une suite de points, mesure exactement comme le profil
+ * affiche : reechantillonnage tous les 25 m, seuil d'accumulation de 3 m.
+ * Sans cela, la boucle choisie pour ses 150 m de denivele en afficherait 190.
+ */
+export function monteePoints(terrain, points) {
+  const { points: echantillons } = echantillonne(points, 25);
+  const altitudes = [];
+  for (const [lat, lon] of echantillons) {
+    const a = terrain.altitude(lat, lon);
+    if (a !== null) altitudes.push(a);
+  }
+  return denivele(altitudes, 3).montee;
+}
+
+/**
+ * Raideur de chaque arete : montees et descentes cumulees, rapportees a sa
+ * longueur. Elle sert a orienter le routage vers le plat ou vers les pentes.
+ */
+function raideurs(terrain, aretes, latN, lonN) {
+  const altitude = new Float32Array(latN.length);
+  const lue = new Uint8Array(latN.length);
+  const altitudeDe = (n) => {
+    if (!lue[n]) {
+      const a = terrain.altitude(latN[n], lonN[n]);
+      altitude[n] = a === null ? NaN : a;
+      lue[n] = 1;
+    }
+    return altitude[n];
+  };
+  return Float64Array.from(aretes, (arete) => {
+    const valeurs = [];
+    for (const n of arete.polyligne) {
+      const a = altitudeDe(n);
+      if (!Number.isNaN(a)) valeurs.push(a);
+    }
+    if (valeurs.length < 2 || arete.longueur <= 0) return 0;
+    const { montee, descente } = denivele(valeurs, 2);
+    return (montee + descente) / arete.longueur;
+  });
+}
+
+/** Cases de 50 m traversees par un trace : de quoi comparer deux dessins. */
+function signature(points) {
+  const cases = new Set();
+  for (const [lat, lon] of echantillonne(points, 25).points) {
+    cases.add(`${Math.floor(lat * 111320 / CASE_SIGNATURE)}:`
+            + `${Math.floor(lon * 111320 * Math.cos(lat * Math.PI / 180) / CASE_SIGNATURE)}`);
+  }
+  return cases;
+}
+
+/** Vrai si deux dessins partagent plus de la moitie du plus court. */
+export function ressemble(a, b) {
+  const [petit, grand] = a.size <= b.size ? [a, b] : [b, a];
+  let communes = 0;
+  for (const c of petit) if (grand.has(c)) communes++;
+  return communes / Math.max(1, petit.size) > RESSEMBLANCE_MAX;
+}
+
+/**
+ * Sert la `variante`-ieme boucle. La premiere est la meilleure ; chacune des
+ * suivantes est la meilleure de celles qui ne ressemblent a aucune des
+ * precedentes. Memes donnees, memes reglages : toujours la meme suite, si
+ * bien qu'un lien partage sur « la troisieme » montre bien la troisieme.
+ *
+ * La variante zero est exactement le choix d'avant : rien ne change pour qui
+ * ne demande pas d'autre boucle.
+ */
+function serVariante(variante, meilleur, reserve, cible, seuils, pointsDe,
+                     affine, signatureDe, margeDefaut = 0) {
+  const servis = [];
+  let rendu = null;
+  // Une autre boucle doit tenir la distance aussi bien que la premiere, et
+  // ne pas repasser bien davantage par les memes voies : en proposer une de
+  // huit kilometres pour cinq demandes, ou avec trois cents metres
+  // d'aller-retour, ce n'est pas une variante, c'est une regression.
+  let erreurMax = Infinity, partMax = Infinity;
+  const part = (c) => (c[1] ? c[2] / c[1] : 1);
+  for (let i = 0; i <= variante; i++) {
+    const inedit = (c) => !servis.some((s) => ressemble(signatureDe(c), signatureDe(s)));
+    const libres = i === 0 ? reserve
+      : reserve.filter((c) => ecartDistance(c[1], cible) <= erreurMax
+                              && part(c) <= partMax && inedit(c));
+    let tete = i === 0 ? meilleur : libres[0];
+    if (!tete) return { rendu, servie: i - 1, epuisee: true };
+    if (i > 0) {
+      const affinee = affine(tete);
+      if (inedit(affinee)) tete = affinee;
+    }
+    rendu = choisitTracePropre(tete, libres, cible, seuils, pointsDe, CANDIDATS_EXAMINES,
+                               margeDefaut);
+    servis.push(rendu[0]);
+    if (i === 0) {
+      erreurMax = Math.max(ecartDistance(rendu[0][1], cible), MARGE_REPLI);
+      partMax = Math.max(part(rendu[0]) + 0.01, 0.02);
+    }
+  }
+  return { rendu, servie: variante, epuisee: false };
+}
+
 /**
  * Choisit, parmi les candidats classes du meilleur au moins bon, celui dont
  * le dessin tient la route : ni portion longee, ni petite boucle ajoutee.
@@ -94,9 +230,16 @@ const POINTS_DE_PASSAGE = [1, 2, 3, 4, 5, 6];
  * petites boucles comptees ensemble — et le defaut restant est alors annonce.
  * Preferer d'office un trace sans portion longee retenait un parcours qui
  * gardait 1,8 km de crochets plutot qu'un voisin qui longeait 400 m.
+ *
+ * `margeDefaut` sert quand une autre preference est en jeu, le denivele : la
+ * ou toutes les boucles longent un peu d'elles-memes, retenir d'office la
+ * moins defectueuse revenait a ignorer le relief, et « le plus de denivele »
+ * rendait moins que « le plus plat ». Parmi les traces qui ne longent guere
+ * plus que le moins pire, on prend alors le mieux note. A zero, rien ne
+ * change.
  */
 export function choisitTracePropre(meilleur, reserve, cible, seuils,
-                                   pointsDe, maximum) {
+                                   pointsDe, maximum, margeDefaut = 0) {
   const erreurDe = (candidat) => ecartDistance(candidat[1], cible);
   // Le repli reste dans la marge, ou a l'ecart qu'avait deja le meilleur : sur
   // un reseau qui sature, manquer la distance est acceptable, s'en eloigner
@@ -108,17 +251,22 @@ export function choisitTracePropre(meilleur, reserve, cible, seuils,
     ...reserve.filter((c) => c !== meilleur && erreurDe(c) <= erreurMax),
   ].slice(0, maximum);
 
-  let moinsPire = null, defautMin = Infinity;
+  const mesures = [];
+  let defautMin = Infinity;
   for (const candidat of candidats) {
     const points = pointsDe(candidat);
     const mesure = { candidat, doublement: mesureDoublement(points),
                      bouclettes: mesureBouclettes(points) };
     if (mesure.doublement.longueur <= seuils.doublement
         && mesure.bouclettes.longueur <= seuils.bouclettes) return rendu(mesure);
-    const defaut = mesure.doublement.longueur + mesure.bouclettes.longueur;
-    if (defaut < defautMin) { moinsPire = mesure; defautMin = defaut; }
+    mesure.defaut = mesure.doublement.longueur + mesure.bouclettes.longueur;
+    defautMin = Math.min(defautMin, mesure.defaut);
+    mesures.push(mesure);
   }
-  return rendu(moinsPire);
+  // Les candidats sont dans l'ordre des notes : le premier qui tient la
+  // marge est le mieux note d'entre eux. Sans marge, c'est le premier des
+  // moins defectueux, comme avant.
+  return rendu(mesures.find((m) => m.defaut <= defautMin + margeDefaut));
 }
 
 const rendu = (m) => [m.candidat, m.doublement, m.bouclettes];
@@ -165,7 +313,8 @@ function seuilsGeometriques(cibleM) {
 /** Dit ce qui reste a redire sur le trace retenu, plutot que de le taire. */
 function annonceDefauts(journal, quoi, remplace, doublement, bouclettes, seuils) {
   if (remplace) {
-    journal(`  le meilleur ${quoi} avait un defaut de trace : candidat suivant retenu`);
+    journal(`  ${quoi === "boucle" ? "la meilleure boucle" : "le meilleur parcours"} `
+          + "avait un defaut de trace : candidat suivant retenu");
   }
   if (doublement.longueur > seuils.doublement) {
     journal(`  aucun ${quoi} sans portion doublee a cette distance : le meilleur `
@@ -182,7 +331,9 @@ export async function genere({
   excentres = [false, true],
   iterations = 10, tolerance = 0.05, repetitionMax = 0.12, maxPoints = 3000,
   arrivee = null, rafraichir = false, journal = () => {}, source,
+  relief = null, variante = 0,
 }) {
+  const objectif = objectifRelief(relief);
   // 1. reseau OSM ---------------------------------------------------------
   let rayon = cibleM * 0.40 + 800;
   let centreLat = lat, centreLon = lon;
@@ -198,13 +349,31 @@ export async function genere({
           + "puis c'est en cache");
   }
 
-  const [voies, balisesRes, barrieresRes] = await Promise.all([
+  // Le relief n'est lu que si un denivele est demande : ce sont plusieurs
+  // centaines de kilo-octets, inutiles sinon. Il se telecharge en meme temps
+  // que le reseau.
+  const [voies, balisesRes, barrieresRes, terrainRes] = await Promise.all([
     source.reseau(centreLat, centreLon, rayon, rafraichir, journal),
     source.itineraires(centreLat, centreLon, rayon, rafraichir, journal)
       .catch((e) => e),
     source.barrieres(centreLat, centreLon, rayon, rafraichir, journal)
       .catch((e) => e),
+    objectif && source.relief
+      ? Promise.resolve().then(() => source.relief(centreLat, centreLon, rayon, journal))
+        .catch((e) => e)
+      : null,
   ]);
+
+  let terrain = null;
+  if (objectif) {
+    if (terrainRes && !(terrainRes instanceof Error)) {
+      terrain = terrainRes;
+      journal(`  relief de la zone lu (tuiles de terrain au zoom ${terrain.zoom})`);
+    } else {
+      journal("  relief indisponible : le denivele demande sera ignore");
+    }
+  }
+  const actif = terrain ? objectif : null;
 
   const bloques = barrieresRes instanceof Error
     ? new Set() : noeudsInfranchissables(barrieresRes);
@@ -236,15 +405,16 @@ export async function genere({
     if (dangereuses) {
       journal(`  dont ${dangereuses} routes sans trottoir a 70 km/h ou plus, `
             + "trop dangereuses a pied");
-      indiceDanger = " Les routes sans trottoir a 70 km/h ou plus sont ecartees "
-                   + "par securite ; le niveau tolerant les accepte, a ne "
-                   + "choisir qu'en les connaissant.";
+      indiceDanger = " Les routes sans trottoir à 70 km/h ou plus sont écartées "
+                   + "par sécurité ; le réglage « Tous les sentiers » les "
+                   + "accepte, à ne choisir qu'en les connaissant.";
     }
   }
   if (G.nbAvecAretes < 50) {
     throw new BoucleIntrouvable(
-      "Trop peu de voies praticables autour de ce point. Essayer le niveau "
-      + "tolerant, ou un depart plus proche d'une zone habitee." + indiceDanger);
+      "Trop peu de voies praticables autour de ce point. Essaie le réglage "
+      + "« Tous les sentiers », ou un départ plus proche d'une zone habitée."
+      + indiceDanger);
   }
 
   const avecAretes = [];
@@ -253,7 +423,9 @@ export async function genere({
   let [departBrut, ecartDepart] = indexComplet.plusProche(lat, lon);
   if (departBrut === null) {
     throw new BoucleIntrouvable(
-      "Aucun chemin praticable a proximite du point de depart choisi.");
+      "Aucun chemin praticable à proximité du départ. Pose-le sur une rue ou "
+      + "un chemin : zoome pour vérifier qu'il n'est pas en mer ou au milieu "
+      + "d'un champ.");
   }
   journal(`  depart accroche a ${ecartDepart.toFixed(0)} m du point demande`);
 
@@ -261,7 +433,9 @@ export async function genere({
   if (arrivee) {
     [arriveeBrut, ecartArrivee] = indexComplet.plusProche(arrivee[0], arrivee[1]);
     if (arriveeBrut === null) {
-      throw new BoucleIntrouvable("Aucun chemin praticable a proximite du point d'arrivee.");
+      throw new BoucleIntrouvable(
+        "Aucun chemin praticable à proximité de l'arrivée. Pose-la sur une rue "
+        + "ou un chemin.");
     }
   }
 
@@ -299,7 +473,10 @@ export async function genere({
     utiles = composantesUtiles(coeur, aretes, nbNoeuds, { minNoeuds: MIN_NOEUDS_COEUR });
   }
   if (!utiles.size) {
-    throw new BoucleIntrouvable("Reseau maille trop petit autour du depart.");
+    throw new BoucleIntrouvable(
+      "Les rues et chemins praticables autour du départ sont trop peu reliés "
+      + "entre eux pour y tracer une boucle. Essaie un autre départ, ou le "
+      + "réglage « Tous les sentiers »." + indiceDanger);
   }
   const indexUtile = new IndexSpatial(latN, lonN, utiles);
 
@@ -310,7 +487,7 @@ export async function genere({
     // 2. Sur une voie sans issue qui y mene : on la remonte, et cette amorce
     //    est le seul aller-retour inevitable — tant qu'elle reste courte.
     const [noeud, trajet] = routeur.rejointCoeur(adjacence, brut, (n) => utiles.has(n));
-    let raison = "n'est relie a aucune rue praticable";
+    let raison = "n'est relié à aucune rue praticable";
     if (noeud !== null) {
       const longueur = routeur.longueurTrajet(trajet);
       if (longueur <= cibleM * PART_AMORCE) {
@@ -318,7 +495,7 @@ export async function genere({
               + "(seul aller-retour inevitable)");
         return { noeud, amorce: trajet, longueur, ecart };
       }
-      raison = `ne rejoint le reseau qu'au bout de ${longueur.toFixed(0)} m d'impasse`;
+      raison = `ne rejoint le réseau qu'au bout de ${longueur.toFixed(0)} m d'impasse`;
     }
 
     // 3. Sur un ilot sans issue, ou au bout d'une impasse trop longue : on
@@ -330,8 +507,8 @@ export async function genere({
                                                       PORTEE_SECOURS);
     if (secours === null) {
       throw new BoucleIntrouvable(
-        `Le point ${quoi} ${raison}, et aucune voie reliee au reste ne se `
-        + "trouve a moins d'un kilometre et demi. Poser le point plus pres "
+        `Le point ${quoi} ${raison}, et aucune voie reliée au reste ne se `
+        + "trouve à moins d'un kilomètre et demi. Pose le point plus près "
         + "d'une rue ou d'un chemin." + indiceDanger);
     }
     journal(`  point ${quoi} deplace de ${distance.toFixed(0)} m : l'endroit `
@@ -340,7 +517,7 @@ export async function genere({
              deplace: distance };
   };
 
-  const pose = accroche(departBrut, ecartDepart, [lat, lon], "de depart");
+  const pose = accroche(departBrut, ecartDepart, [lat, lon], "de départ");
   const deplaceDepart = pose.deplace || 0;
   const depart = pose.noeud;
   const amorce = pose.amorce;
@@ -350,7 +527,7 @@ export async function genere({
   let noeudArrivee = depart, amorceArrivee = [], longueurAmorceArrivee = 0.0;
   let deplaceArrivee = 0;
   if (arrivee) {
-    const fin = accroche(arriveeBrut, ecartArrivee, arrivee, "d'arrivee");
+    const fin = accroche(arriveeBrut, ecartArrivee, arrivee, "d'arrivée");
     noeudArrivee = fin.noeud;
     amorceArrivee = fin.amorce;
     longueurAmorceArrivee = fin.longueur;
@@ -362,17 +539,39 @@ export async function genere({
   const atteignables = composante(coeur, depart);
   coeur = restreint(coeur, atteignables, nbNoeuds);
   if (atteignables.size < 20) {
-    throw new BoucleIntrouvable("Reseau maille trop petit autour du depart.");
+    throw new BoucleIntrouvable(
+      "Les rues et chemins praticables autour du départ sont trop peu reliés "
+      + "entre eux pour y tracer une boucle. Essaie un autre départ, ou le "
+      + "réglage « Tous les sentiers »." + indiceDanger);
   }
   if (arrivee && !coeur[noeudArrivee]) {
     throw new BoucleIntrouvable(
-      "Aucun itineraire praticable ne relie le depart a l'arrivee. Verifier les "
-      + "deux points, ou assouplir le niveau d'exigence." + indiceDanger);
+      "Aucun itinéraire praticable ne relie le départ à l'arrivée. Vérifie les "
+      + "deux points, ou choisis des chemins moins exigeants." + indiceDanger);
   }
   const indexCoeur = new IndexSpatial(latN, lonN, atteignables);
   const routeurCoeur = new Routeur(construitCSR(coeur, nbNoeuds), aretes,
                                    latN, lonN, nbNoeuds, couloir, decalage,
                                    alignement);
+
+  // Denivele demande : de quoi noter les candidats, et orienter le routage.
+  // Sans objectif, ces outils n'existent pas et rien ne change dans la
+  // recherche, au metre pres.
+  const pointsDe = (essai) =>
+    allege(polyligneDuTrajet(essai[3], aretes).map((n) => [latN[n], lonN[n]]), maxPoints);
+  const outils = actif ? outilsRelief({
+    objectif: actif, terrain, routeur: routeurCoeur, aretes, latN, lonN, amorce,
+    amorceArrivee, journal,
+  }) : null;
+
+  // Signatures des dessins, pour « autre boucle » : calculees a la demande,
+  // une fois par candidat.
+  const signatures = new WeakMap();
+  const signatureDe = (candidat) => {
+    let s = signatures.get(candidat);
+    if (!s) { s = signature(pointsDe(candidat)); signatures.set(candidat, s); }
+    return s;
+  };
 
   // 4. recherche -----------------------------------------------------------
   if (arrivee) {
@@ -381,7 +580,8 @@ export async function genere({
       departLL: [lat, lon], arriveeLL: arrivee, cibleM, amorce, amorceArrivee,
       longueurAmorce, longueurAmorceArrivee, iterations, tolerance,
       repetitionMax, maxPoints, ecartDepart, journal,
-      deplaceDepart, deplaceArrivee, indiceDanger,
+      deplaceDepart, deplaceArrivee, indiceDanger, outils, objectif, variante,
+      pointsDe, signatureDe,
     });
   }
 
@@ -395,9 +595,14 @@ export async function genere({
 
   // Une recherche complete : toutes les orientations, toutes les formes.
   // Renvoie le meilleur candidat sous le plafond de repetition, et toutes les
-  // tentatives en reserve.
-  const recherche = async (cible, enTete) => {
+  // tentatives en reserve. `biais` oriente le routage vers le plat (+1) ou
+  // vers les pentes (-1) ; chaque candidat garde la trace du sien, pour etre
+  // affine avec les memes poids que ceux qui l'ont produit.
+  const recherche = async (cible, enTete, nTours = 1,
+                           biais = outils ? outils.biaisInitial : 0) => {
     journal(enTete);
+    if (outils) outils.oriente(biais);
+    const noter = outils ? outils.noter(nTours) : null;
     let meilleur = null;
     // Toutes les tentatives valides sont gardees en reserve : si le meilleur
     // candidat se revele avoir un defaut de trace, on prend le suivant plutot
@@ -414,7 +619,7 @@ export async function genere({
           const essai = chercheBoucle(routeurCoeur, aretes, latN, lonN, indexCoeur,
                                       depart, latDepart, lonDepart, cible, cap,
                                       nbSommets, iterations, tolerance, variantes,
-                                      excentre);
+                                      excentre, noter);
           if (essai === null) { ligne += `  ${forme}: -`; continue; }
           const [note, longueur, repetee] = essai;
           const part = longueur ? repetee / longueur : 1.0;
@@ -427,11 +632,28 @@ export async function genere({
       journal(ligne);
       if (indexCap % 4 === 3) await souffle();
     }
+    for (const c of variantes) c.biais = biais;
     return [meilleur, variantes];
   };
 
   let [meilleur, variantes] = await recherche(
     budget, `4/5 Recherche de la boucle (${caps} orientations x ${formes} formes)`);
+
+  // Un denivele precis qu'aucune boucle n'approche : seconde recherche, cette
+  // fois orientee vers les pentes, ou loin d'elles. Les deux reserves se
+  // completent, et le meilleur des deux l'emporte.
+  if (outils) {
+    const sens = outils.sensCorrection(meilleur, 1);
+    if (sens) {
+      const [autre, autres] = await recherche(budget,
+        `  seconde recherche, ${sens < 0 ? "vers les pentes" : "loin des pentes"}`
+        + " pour approcher le denivele vise", 1, sens);
+      variantes.push(...autres);
+      if (autre !== null && (meilleur === null || compareNote(autre[0], meilleur[0]) < 0)) {
+        meilleur = autre;
+      }
+    }
+  }
 
   // Incapacite reelle : la meilleure boucle manque nettement la distance. On
   // cherche alors un parcours deux, trois... fois plus court, a refaire
@@ -448,7 +670,7 @@ export async function genere({
       // L'amorce ne doit pas devenir l'essentiel de chaque tour.
       if (cibleTour < cibleM / n / 2) break;
       const [unTour, reserveTour] = await recherche(cibleTour,
-        `  essai d'un parcours de ${km(cibleM / n)} km a faire ${n} fois`);
+        `  essai d'un parcours de ${km(cibleM / n)} km a faire ${n} fois`, n);
       if (unTour !== null && unTour[0][0] === 0) {
         [meilleur, variantes, tours, cibleBoucle] = [unTour, reserveTour, n, cibleTour];
         break;
@@ -461,20 +683,29 @@ export async function genere({
                                           repetitionMax, journal, "boucle");
   if (meilleur === null) {
     throw new BoucleIntrouvable(
-      "Aucune boucle sans aller-retour trouvee pour cette distance. Essayer une "
-      + "distance un peu differente, un autre depart, ou un niveau d'exigence "
-      + "moins severe." + indiceDanger);
+      "Aucune boucle sans aller-retour trouvée pour cette distance. Essaie une "
+      + "distance un peu différente, un autre départ, ou des chemins moins "
+      + "exigeants." + indiceDanger);
   }
 
+  // Affinage d'un candidat, avec les poids de routage qui l'ont produit.
+  const noterFinal = outils ? outils.noter(tours) : null;
+  const affine = (candidat, reserveAffinage) => {
+    if (outils) outils.oriente(candidat.biais || 0);
+    const affine = affineBoucle(routeurCoeur, aretes, latN, lonN, indexCoeur, depart,
+                                latDepart, lonDepart, cibleBoucle, tolerance, plafond,
+                                candidat, reserveAffinage, noterFinal);
+    if (affine !== candidat) affine.biais = candidat.biais;
+    return affine;
+  };
+
   const avant = meilleur;
-  meilleur = affineBoucle(routeurCoeur, aretes, latN, lonN, indexCoeur, depart,
-                          latDepart, lonDepart, cibleBoucle, tolerance, plafond,
-                          meilleur, variantes);
+  meilleur = affine(meilleur, variantes);
   if (meilleur !== avant) {
     journal(`  affinage : ${km(avant[1] + 2 * longueurAmorce)} km -> `
           + `${km(meilleur[1] + 2 * longueurAmorce)} km, repetition `
           + `${avant[2].toFixed(0)} -> ${meilleur[2].toFixed(0)} m, crochets `
-          + `${avant[0][3].toFixed(2)} -> ${meilleur[0][3].toFixed(2)} par km`);
+          + `${viragesDe(avant[0]).toFixed(2)} -> ${viragesDe(meilleur[0]).toFixed(2)} par km`);
   }
 
   // Derniere verification, sur la geometrie et non sur le graphe : un aller
@@ -482,14 +713,16 @@ export async function genere({
   // distinctes, donc invisibles pour tout comptage base sur les identifiants.
   // Ce controle ne suppose rien de la cause, il regarde le dessin obtenu.
   const seuils = seuilsGeometriques(cibleBoucle);
-  const pointsDe = (essai) =>
-    allege(polyligneDuTrajet(essai[3], aretes).map((n) => [latN[n], lonN[n]]), maxPoints);
 
   const reserve = variantes.filter((c) => !(c[1] && c[2] / c[1] > plafond));
   reserve.sort((a, b) => compareNote(a[0], b[0]));
-  const [choisi, doublement, bouclettes] = choisitTracePropre(
-    meilleur, reserve, cibleBoucle, seuils, pointsDe, CANDIDATS_EXAMINES);
-  annonceDefauts(journal, "boucle", choisi !== meilleur, doublement, bouclettes, seuils);
+  const { rendu, servie, epuisee } = serVariante(
+    variante, meilleur, reserve, cibleBoucle, seuils, pointsDe,
+    (c) => affine(c, null), signatureDe, outils ? margeRelief(cibleBoucle) : 0);
+  const [choisi, doublement, bouclettes] = rendu;
+  annonceDefauts(journal, "boucle", choisi !== meilleur && servie === 0,
+                 doublement, bouclettes, seuils);
+  annonceVariante(journal, "boucle", variante, servie, epuisee);
   meilleur = choisi;
 
   const [, longueur, repetee, trajet, nbSommets, cap] = meilleur;
@@ -533,7 +766,125 @@ export async function genere({
     deplaceDepart, deplaceArrivee,
     doublement: doublement.longueur, portionsDoublees: doublement.portions.length,
     bouclettes: bouclettes.longueur, nbBouclettes: bouclettes.nombre,
+    variante: servie, variantesEpuisees: epuisee,
+    relief: bilanRelief(objectif, terrain, points, tours, journal,
+                        outils && reliefPossible(actif, outils, variantes, tours)),
   };
+}
+
+/**
+ * Outils du denivele demande, pour une generation : la note des candidats,
+ * l'orientation du routage et le critere d'une seconde recherche.
+ */
+function outilsRelief({ objectif, terrain, routeur, aretes, latN, lonN, amorce,
+                        amorceArrivee }) {
+  // Les amorces se courent quel que soit le candidat : leur denivele s'ajoute
+  // a celui de chaque boucle pour comparer au total vise.
+  const noeudsAmorces = [];
+  if (amorce.length) {
+    const aller = polyligneDuTrajet(amorce, aretes);
+    noeudsAmorces.push(...aller, ...aller.slice().reverse());
+  }
+  if (amorceArrivee.length) noeudsAmorces.push(...polyligneDuTrajet(amorceArrivee, aretes));
+  const pointsDeNoeuds = (noeuds) => noeuds.map((n) => [latN[n], lonN[n]]);
+  const monteeAmorces = noeudsAmorces.length
+    ? monteePoints(terrain, pointsDeNoeuds(noeudsAmorces)) : 0;
+
+  const montees = new WeakMap();
+  const montee = (trajet) => {
+    let m = montees.get(trajet);
+    if (m === undefined) {
+      m = monteePoints(terrain, pointsDeNoeuds(polyligneDuTrajet(trajet, aretes)))
+        + monteeAmorces;
+      montees.set(trajet, m);
+    }
+    return m;
+  };
+
+  // Poids de routage : les poids d'origine, ou rencheris / allégés selon la
+  // pente. Calcules une fois, a la premiere demande.
+  const poidsBase = routeur.poids;
+  let raideur = null;
+  const poids = new Map([[0, poidsBase]]);
+  const oriente = (biais) => {
+    if (!poids.has(biais)) {
+      raideur = raideur || raideurs(terrain, aretes, latN, lonN);
+      poids.set(biais, Float64Array.from(poidsBase, (p, i) => (biais > 0
+        ? p * (1 + POIDS_PENTE * raideur[i]) : p / (1 + POIDS_PENTE * raideur[i]))));
+    }
+    routeur.poids = poids.get(biais);
+  };
+
+  return {
+    terrain,
+    biaisInitial: objectif.mode === "plat" ? 1 : objectif.mode === "max" ? -1 : 0,
+    oriente,
+    montee,
+    // Le denivele vise vaut pour la sortie entiere : a refaire deux fois, un
+    // tour en porte la moitie.
+    noter: (tours) => (note, trajet) => {
+      if (note[0] !== 0) return note;
+      const vise = objectif.mode === "cible"
+        ? { mode: "cible", cible: objectif.cible / tours } : objectif;
+      return noteAvecRelief(note, termeRelief(vise, montee(trajet)));
+    },
+    sensCorrection: (meilleur, tours) => {
+      if (objectif.mode !== "cible" || meilleur === null || meilleur[0][0] !== 0) return 0;
+      const obtenue = montee(meilleur[3]) * tours;
+      if (obtenue < objectif.cible * RELIEF_TROP_BAS) return -1;
+      if (obtenue > objectif.cible * RELIEF_TROP_HAUT && obtenue - objectif.cible > 15) return 1;
+      return 0;
+    },
+  };
+}
+
+/** Ce que l'interface affiche du denivele demande, et ce que le moteur en a fait. */
+function bilanRelief(objectif, terrain, points, tours, journal, possible = null) {
+  if (!objectif) return null;
+  if (!terrain) return { ...objectif, obtenu: null, ignore: true };
+  const obtenu = Math.round(monteePoints(terrain, points) * tours);
+  journal(`  denivele positif du trace : ${obtenu} m`
+        + (objectif.mode === "cible" ? ` (vise : ${objectif.cible} m)`
+           : objectif.mode === "plat" ? " (le plus plat possible)"
+           : " (le plus de denivele possible)")
+        + (possible !== null && possible !== obtenu
+           ? `, ${possible} m au mieux parmi toutes les boucles de cette distance` : ""));
+  return { ...objectif, obtenu, possible, ignore: false };
+}
+
+/**
+ * Denivele le plus favorable parmi tous les candidats a la bonne distance,
+ * qu'ils aient ou non ete ecartes pour leur dessin (aller-retour, rue longee
+ * deux fois). L'interface s'en sert pour dire, le cas echeant, qu'une boucle
+ * plus conforme au relief demande existe, mais qu'elle a ete refusee pour sa
+ * qualite : sans cela, « le plus de denivele » qui rend autant que « le plus
+ * plat » passe pour une panne.
+ */
+function reliefPossible(objectif, outils, candidats, tours) {
+  let retenu = null;
+  for (const c of candidats) {
+    if (c[0][0] !== 0) continue;
+    const m = outils.montee(c[3]) * tours;
+    if (retenu === null
+        || (objectif.mode === "max" ? m > retenu
+          : objectif.mode === "plat" ? m < retenu
+          : Math.abs(m - objectif.cible) < Math.abs(retenu - objectif.cible))) {
+      retenu = m;
+    }
+  }
+  return retenu === null ? null : Math.round(retenu);
+}
+
+/** Dit quelle boucle est servie quand on en demande une autre. */
+function annonceVariante(journal, quoi, demandee, servie, epuisee) {
+  if (!demandee) return;
+  if (epuisee) {
+    journal(`  plus d'autre ${quoi} vraiment differente avec ces reglages : `
+          + `la proposition ${servie + 1} est la derniere`);
+  } else {
+    journal(`  proposition ${servie + 1} : la meilleure ${quoi} qui ne ressemble `
+          + "a aucune des precedentes");
+  }
 }
 
 function traceVersArrivee({
@@ -541,6 +892,7 @@ function traceVersArrivee({
   arriveeLL, cibleM, amorce, amorceArrivee, longueurAmorce,
   longueurAmorceArrivee, iterations, tolerance, repetitionMax, maxPoints,
   ecartDepart, journal, deplaceDepart = 0, deplaceArrivee = 0, indiceDanger = "",
+  outils = null, objectif = null, variante = 0, pointsDe, signatureDe,
 }) {
   const budget = cibleM - longueurAmorce - longueurAmorceArrivee;
 
@@ -548,34 +900,54 @@ function traceVersArrivee({
   const direct = routeur.plusCourtChemin(depart, noeudArrivee);
   if (direct === null) {
     throw new BoucleIntrouvable(
-      "Aucun itineraire praticable ne relie le depart a l'arrivee." + indiceDanger);
+      "Aucun itinéraire praticable ne relie le départ à l'arrivée." + indiceDanger);
   }
   const minimum = routeur.longueurTrajet(direct[1]);
   const totalMinimum = minimum + longueurAmorce + longueurAmorceArrivee;
   if (budget < minimum * 0.98) {
     throw new BoucleIntrouvable(
       `Distance trop courte : le plus court chemin praticable entre ces deux `
-      + `points fait deja ${km(totalMinimum)} km.`);
+      + `points fait déjà ${km(totalMinimum).replace(".", ",")} km.`);
   }
 
   journal(`4/5 Recherche du parcours (plus court chemin : ${km(totalMinimum)} km)`);
-  let meilleur = null;
-  const variantes = [];
-  for (const nombre of POINTS_DE_PASSAGE) {
-    let ligne = `  ${nombre} point(s) de passage :`;
-    for (const [cote, libelle] of [[1.0, "gauche"], [-1.0, "droite"]]) {
-      const essai = chercheTrajet(routeur, aretes, latN, lonN, indexCoeur, depart,
-                                  noeudArrivee, departLL, arriveeLL, budget,
-                                  nombre, cote, iterations, tolerance, variantes);
-      if (essai === null) { ligne += `  ${libelle} : -`; continue; }
-      const [note, longueur, repetee] = essai;
-      const part = longueur ? repetee / longueur : 1.0;
-      ligne += `  ${libelle} : ${km(longueur + longueurAmorce + longueurAmorceArrivee)}`
-             + ` km / ${(part * 100).toFixed(0)} %`;
-      if (part > repetitionMax) continue;
-      if (meilleur === null || compareNote(note, meilleur[0]) < 0) meilleur = essai;
+  const noter = outils ? outils.noter(1) : null;
+  const explore = (biais, variantes) => {
+    if (outils) outils.oriente(biais);
+    let meilleur = null;
+    for (const nombre of POINTS_DE_PASSAGE) {
+      let ligne = `  ${nombre} point(s) de passage :`;
+      for (const [cote, libelle] of [[1.0, "gauche"], [-1.0, "droite"]]) {
+        const essai = chercheTrajet(routeur, aretes, latN, lonN, indexCoeur, depart,
+                                    noeudArrivee, departLL, arriveeLL, budget,
+                                    nombre, cote, iterations, tolerance, variantes,
+                                    noter);
+        if (essai === null) { ligne += `  ${libelle} : -`; continue; }
+        const [note, longueur, repetee] = essai;
+        const part = longueur ? repetee / longueur : 1.0;
+        ligne += `  ${libelle} : ${km(longueur + longueurAmorce + longueurAmorceArrivee)}`
+               + ` km / ${(part * 100).toFixed(0)} %`;
+        if (part > repetitionMax) continue;
+        if (meilleur === null || compareNote(note, meilleur[0]) < 0) meilleur = essai;
+      }
+      journal(ligne);
     }
-    journal(ligne);
+    for (const c of variantes) if (c.biais === undefined) c.biais = biais;
+    return meilleur;
+  };
+
+  const variantes = [];
+  let meilleur = explore(outils ? outils.biaisInitial : 0, variantes);
+  if (outils) {
+    const sens = outils.sensCorrection(meilleur, 1);
+    if (sens) {
+      journal(`  seconde recherche, ${sens < 0 ? "vers les pentes" : "loin des pentes"}`
+            + " pour approcher le denivele vise");
+      const autre = explore(sens, variantes);
+      if (autre !== null && (meilleur === null || compareNote(autre[0], meilleur[0]) < 0)) {
+        meilleur = autre;
+      }
+    }
   }
 
   let plafond;
@@ -583,26 +955,34 @@ function traceVersArrivee({
                                           repetitionMax, journal, "parcours");
   if (meilleur === null) {
     throw new BoucleIntrouvable(
-      "Aucun parcours sans aller-retour trouve pour cette distance entre ces "
-      + "deux points. Essayer une distance differente." + indiceDanger);
+      "Aucun parcours sans aller-retour trouvé pour cette distance entre ces "
+      + "deux points. Essaie une distance différente." + indiceDanger);
   }
 
-  meilleur = affineTrajet(routeur, aretes, latN, lonN, indexCoeur, depart,
-                          noeudArrivee, departLL, arriveeLL, budget, tolerance,
-                          plafond, meilleur, variantes);
+  const affine = (candidat, reserveAffinage) => {
+    if (outils) outils.oriente(candidat.biais || 0);
+    const affine = affineTrajet(routeur, aretes, latN, lonN, indexCoeur, depart,
+                                noeudArrivee, departLL, arriveeLL, budget, tolerance,
+                                plafond, candidat, reserveAffinage, noter);
+    if (affine !== candidat) affine.biais = candidat.biais;
+    return affine;
+  };
+  meilleur = affine(meilleur, variantes);
 
   // Meme controle geometrique que pour les boucles : un parcours d'un point a
   // un autre peut tout aussi bien longer une portion de lui-meme, par la rue a
   // l'aller et le trottoir au retour.
   const seuils = seuilsGeometriques(cibleM);
-  const pointsDe = (essai) =>
-    allege(polyligneDuTrajet(essai[3], aretes).map((n) => [latN[n], lonN[n]]), maxPoints);
 
   const reserve = variantes.filter((c) => !(c[1] && c[2] / c[1] > plafond));
   reserve.sort((a, b) => compareNote(a[0], b[0]));
-  const [choisi, doublement, bouclettes] = choisitTracePropre(
-    meilleur, reserve, budget, seuils, pointsDe, CANDIDATS_EXAMINES);
-  annonceDefauts(journal, "parcours", choisi !== meilleur, doublement, bouclettes, seuils);
+  const { rendu, servie, epuisee } = serVariante(
+    variante, meilleur, reserve, budget, seuils, pointsDe,
+    (c) => affine(c, null), signatureDe, outils ? margeRelief(budget) : 0);
+  const [choisi, doublement, bouclettes] = rendu;
+  annonceDefauts(journal, "parcours", choisi !== meilleur && servie === 0,
+                 doublement, bouclettes, seuils);
+  annonceVariante(journal, "parcours", variante, servie, epuisee);
   meilleur = choisi;
 
   const [, longueur, repetee, trajet, nombre] = meilleur;
@@ -637,6 +1017,9 @@ function traceVersArrivee({
     deplaceDepart, deplaceArrivee,
     doublement: doublement.longueur, portionsDoublees: doublement.portions.length,
     bouclettes: bouclettes.longueur, nbBouclettes: bouclettes.nombre,
+    variante: servie, variantesEpuisees: epuisee,
+    relief: bilanRelief(objectif, outils ? outils.terrain : null, points, 1, journal,
+                        outils && reliefPossible(objectif, outils, variantes, 1)),
   };
 }
 

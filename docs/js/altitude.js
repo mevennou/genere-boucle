@@ -11,6 +11,8 @@
 // Une tuile, elle, couvre plusieurs kilometres carres et ne dit rien du trace
 // qu'on y lit. Le serveur ne recoit donc que des numeros de tuiles.
 
+import { distanceHaversine } from "./geo.js";
+
 const MODELE = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium";
 const ZOOM = 13;                 // environ 19 m par pixel a nos latitudes
 const COTE = 256;                // pixels par tuile
@@ -50,8 +52,34 @@ export async function chargeTuile(x, y, zoom = ZOOM, charge = chargeImage) {
   return promesse;
 }
 
-/** Lecture des pixels d'une image distante, via un canevas. */
+/**
+ * Lecture des pixels d'une image distante. Dans la page, une image et un
+ * canevas ; dans le fil de calcul, qui n'a ni l'un ni l'autre, fetch et un
+ * canevas hors ecran. Le second sert au denivele demande, que le moteur
+ * evalue pendant la recherche, sans repasser par la page.
+ */
 function chargeImage(url) {
+  return typeof document !== "undefined" ? chargeImagePage(url) : chargeImageWorker(url);
+}
+
+async function chargeImageWorker(url) {
+  if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") {
+    throw new Error("decodage d'image indisponible dans ce navigateur");
+  }
+  const reponse = await fetch(url);
+  if (!reponse.ok) throw new Error(`tuile de relief indisponible (HTTP ${reponse.status})`);
+  // Les altitudes sont dans les couleurs : aucune conversion de couleur ni
+  // premultiplication ne doit les toucher.
+  const image = await createImageBitmap(await reponse.blob(),
+    { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  const canevas = new OffscreenCanvas(COTE, COTE);
+  const contexte = canevas.getContext("2d", { willReadFrequently: true });
+  contexte.drawImage(image, 0, 0);
+  if (image.close) image.close();
+  return contexte.getImageData(0, 0, COTE, COTE).data;
+}
+
+function chargeImagePage(url) {
   return new Promise((resoudre, rejeter) => {
     const image = new Image();
     image.crossOrigin = "anonymous";
@@ -73,11 +101,18 @@ export function altitudeEn(lat, lon, tuiles, zoom = ZOOM) {
   const lis = (px, py) => {
     const tx = Math.floor(px / COTE), ty = Math.floor(py / COTE);
     const tuile = tuiles.get(`${zoom}/${tx}/${ty}`);
-    if (!tuile) return null;
-    const ix = Math.min(COTE - 1, Math.max(0, Math.floor(px) - tx * COTE));
-    const iy = Math.min(COTE - 1, Math.max(0, Math.floor(py) - ty * COTE));
-    return tuile[iy * COTE + ix];
+    return tuile ? pixelDe(tuile, px, py, tx, ty) : null;
   };
+  return bilineaire(wx, wy, lis);
+}
+
+function pixelDe(tuile, px, py, tx, ty) {
+  const ix = Math.min(COTE - 1, Math.max(0, Math.floor(px) - tx * COTE));
+  const iy = Math.min(COTE - 1, Math.max(0, Math.floor(py) - ty * COTE));
+  return tuile[iy * COTE + ix];
+}
+
+function bilineaire(wx, wy, lis) {
   const x0 = Math.floor(wx - 0.5), y0 = Math.floor(wy - 0.5);
   const fx = wx - 0.5 - x0, fy = wy - 0.5 - y0;
   const a = lis(x0, y0), b = lis(x0 + 1, y0);
@@ -85,6 +120,59 @@ export function altitudeEn(lat, lon, tuiles, zoom = ZOOM) {
   if (a === null || b === null || c === null || d === null) return null;
   return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy)
        + c * (1 - fx) * fy + d * fx * fy;
+}
+
+/**
+ * Relief de toute une zone, tuiles deja decodees et rangees en mosaique.
+ *
+ * Le moteur interroge l'altitude des centaines de milliers de fois pendant
+ * une recherche : une table indexee par numero de tuile evite d'y fabriquer
+ * une cle texte a chaque lecture. Le calcul, lui, est exactement celui
+ * d'altitudeEn : au zoom 13, le denivele que le moteur vise est celui que le
+ * profil affichera.
+ */
+export class Terrain {
+  constructor(zoom, tx0, ty0, nx, ny, tuiles) {
+    Object.assign(this, { zoom, tx0, ty0, nx, ny, tuiles });
+  }
+
+  altitude(lat, lon) {
+    const [wx, wy] = pixelMonde(lat, lon, this.zoom);
+    return bilineaire(wx, wy, (px, py) => {
+      const tx = Math.floor(px / COTE), ty = Math.floor(py / COTE);
+      const i = tx - this.tx0, j = ty - this.ty0;
+      if (i < 0 || j < 0 || i >= this.nx || j >= this.ny) return null;
+      const tuile = this.tuiles[j * this.nx + i];
+      return tuile ? pixelDe(tuile, px, py, tx, ty) : null;
+    });
+  }
+}
+
+/**
+ * Charge le relief d'un disque de `rayon` metres. Le zoom descend tant que la
+ * zone demanderait plus de `tuilesMax` tuiles : au-dela d'une quinzaine de
+ * kilometres, un pixel de 38 m suffit a classer des boucles entre elles, et
+ * le telechargement reste raisonnable. Le serveur ne recoit, la encore, que
+ * des numeros de tuiles. Renvoie null si aucune tuile n'a pu etre lue.
+ */
+export async function chargeTerrain(lat, lon, rayon, { zoomMax = ZOOM, zoomMin = 10,
+                                                       tuilesMax = 30,
+                                                       chargeur = chargeTuile } = {}) {
+  const dLat = rayon / 111320;
+  const dLon = rayon / (111320 * Math.max(Math.cos(lat * RAD), 0.01));
+  for (let zoom = zoomMax; zoom >= zoomMin; zoom--) {
+    const [ox, oy] = pixelMonde(lat + dLat, lon - dLon, zoom);
+    const [ex, ey] = pixelMonde(lat - dLat, lon + dLon, zoom);
+    const tx0 = Math.floor((ox - 1) / COTE), ty0 = Math.floor((oy - 1) / COTE);
+    const nx = Math.floor((ex + 1) / COTE) - tx0 + 1;
+    const ny = Math.floor((ey + 1) / COTE) - ty0 + 1;
+    if (nx * ny > tuilesMax && zoom > zoomMin) continue;
+    const tuiles = await Promise.all(Array.from({ length: nx * ny },
+      (_, k) => chargeur(tx0 + (k % nx), ty0 + Math.floor(k / nx), zoom)));
+    if (!tuiles.some(Boolean)) return null;
+    return new Terrain(zoom, tx0, ty0, nx, ny, tuiles);
+  }
+  return null;
 }
 
 /** Toutes les tuiles couvrant une suite de points. */
@@ -103,10 +191,11 @@ export function tuilesNecessaires(points, zoom = ZOOM) {
 }
 
 const RAD = Math.PI / 180;
+// Meme mesure que le moteur : le profil et le bilan annoncent ainsi la meme
+// longueur (une approximation plane a 111 320 m par degre comptait 0,1 % de
+// plus, assez pour lire 6,25 km sous le profil et 6,24 km dans le bilan).
 function distance(a, b) {
-  const dlat = (b[0] - a[0]) * 111320;
-  const dlon = (b[1] - a[1]) * 111320 * Math.cos(a[0] * RAD);
-  return Math.hypot(dlat, dlon);
+  return distanceHaversine(a[0], a[1], b[0], b[1]);
 }
 
 /**
@@ -139,10 +228,17 @@ export function echantillonne(points, pas = 25) {
     cumul += fin;
     reste -= fin;
   }
+  // Le profil finit au bout du trace, pour annoncer la longueur du parcours.
+  // Un dernier pas trop court fausserait la pente : on prolonge alors le
+  // precedent jusqu'au bout (moins d'un pas et demi) au lieu d'en ajouter un.
   const dernier = points[points.length - 1];
-  if (cumul - distances[distances.length - 1] > pas / 2) {
+  const bout = cumul - distances[distances.length - 1];
+  if (bout > pas / 2 || (bout > 0 && sortie.length === 1)) {
     sortie.push(dernier);
     distances.push(cumul);
+  } else if (bout > 0) {
+    sortie[sortie.length - 1] = dernier;
+    distances[distances.length - 1] = cumul;
   }
   return { points: sortie, distances };
 }
@@ -254,6 +350,13 @@ export async function profil(points, { pas = 25, fenetre = 7, seuil = 3,
   return {
     distances, altitudes, pentes: pentes(altitudes, distances, portee),
     montee, descente,
+    // L'altitude de chaque point du trace lui-meme, pour le GPX : une montre
+    // affiche le denivele restant a partir de ces valeurs. Un point sans
+    // tuile reste sans altitude plutot que d'en recevoir une inventee.
+    altitudesPoints: points.map(([lat, lon]) => {
+      const a = altitudeEn(lat, lon, tuiles);
+      return a === null ? null : Math.round(a * 10) / 10;
+    }),
     // Les altitudes extremes decrivent le terrain, pas la courbe : le lissage
     // arrondit un sommet pointu de quelques metres, et le point haut du
     // parcours ne doit pas dependre de la facon dont on le dessine.

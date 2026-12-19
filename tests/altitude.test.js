@@ -12,6 +12,7 @@ import {
   decodePixel, pixelMonde, altitudeEn, echantillonne, lisse, denivele,
   classePente, CLASSES_PENTE, profil, tuilesNecessaires,
 } from "../docs/js/altitude.js";
+import { distanceHaversine } from "../docs/js/geo.js";
 
 const COTE = 256;
 const ZOOM = 13;
@@ -93,13 +94,18 @@ test("relief : le trace est reechantillonne a pas constant le long du chemin", (
   }
   // A vol d'oiseau, les echantillons ne sont jamais plus ecartes que le pas :
   // aux coudes ils sont plus proches, jamais plus loin. C'est ce decalage qui
-  // impose de compter la distance le long du chemin.
-  const vol = (a, b) => Math.hypot((b[0] - a[0]) * 111320,
-    (b[1] - a[1]) * 111320 * Math.cos(a[0] * Math.PI / 180));
-  for (let i = 1; i < e.length; i++) {
+  // impose de compter la distance le long du chemin. La mesure est celle du
+  // moteur : le profil doit annoncer la meme longueur que le bilan.
+  const vol = (a, b) => distanceHaversine(a[0], a[1], b[0], b[1]);
+  for (let i = 1; i < e.length - 1; i++) {
     assert.ok(vol(e[i - 1], e[i]) <= 25 + 1e-6,
       `echantillons ecartes de ${vol(e[i - 1], e[i]).toFixed(2)} m`);
   }
+  // Le dernier pas rejoint le bout du trace : jamais moins d'un demi-pas
+  // (la pente y serait faussee), jamais plus d'un pas et demi.
+  const dernierPas = distances[distances.length - 1] - distances[distances.length - 2];
+  assert.ok(dernierPas > 12.5 && dernierPas <= 37.5, `dernier pas de ${dernierPas.toFixed(2)} m`);
+  assert.deepEqual(e[e.length - 1], points[points.length - 1], "le profil finit au bout du trace");
   assert.ok(e.some((p, i) => i > 0 && vol(e[i - 1], p) < 24.5),
     "au moins un echantillon doit enjamber le coude");
 
