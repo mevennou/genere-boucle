@@ -32,6 +32,10 @@
 <style>
   :root {
     --fond: #ffffff; --texte: #16181d; --doux: #5d6779; --bord: #e3e6ec;
+    /* Le contour d'un champ est la seule chose qui le montre : il doit
+       ressortir a 3:1 au moins sur le fond (WCAG 1.4.11). --bord, plus pale,
+       reste aux separateurs, qui n'ont rien a signaler. */
+    --bord-champ: #818998;
     --accent: #1f6feb; --accent-texte: #ffffff; --ok: #0f7b45; --alerte: #b42318;
     --panneau: rgba(255,255,255,.97); --encart: #f6f8fa;
     --voile: rgba(255,255,255,.82); --ombre: 0 8px 28px rgba(0,0,0,.16);
@@ -42,6 +46,7 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --fond: #14161a; --texte: #e9ecf1; --doux: #a3adbd; --bord: #2b3038;
+      --bord-champ: #6b7382;
       --accent: #4c8dff; --accent-texte: #0b1220; --ok: #3ecf8e; --alerte: #ff7b72;
       --panneau: rgba(20,22,26,.97); --encart: #1b1e23;
       --voile: rgba(20,22,26,.82); --ombre: 0 8px 28px rgba(0,0,0,.5);
@@ -144,7 +149,7 @@
   label, .etiquette { display: block; font-weight: 600; font-size: 13px; margin: 10px 0 4px; }
   input, select, button {
     font: inherit; width: 100%; padding: 8px 10px;
-    border: 1px solid var(--bord); border-radius: 8px;
+    border: 1px solid var(--bord-champ); border-radius: 8px;
     background: var(--fond); color: var(--texte);
   }
   select {
@@ -188,7 +193,7 @@
     }
   }
   button.secondaire {
-    background: transparent; color: var(--texte); border: 1px solid var(--bord);
+    background: transparent; color: var(--texte); border: 1px solid var(--bord-champ);
     font-weight: 500; padding: 7px 10px;
   }
   .ligne { display: flex; gap: 8px; align-items: center; }
@@ -197,7 +202,7 @@
   .champ-unite { display: flex; align-items: center; flex: 0 0 auto; width: auto; }
   .champ-unite input { width: 76px; border-radius: 8px 0 0 8px; text-align: right; }
   .champ-unite span {
-    padding: 8px 10px; border: 1px solid var(--bord); border-left: none;
+    padding: 8px 10px; border: 1px solid var(--bord-champ); border-left: none;
     border-radius: 0 8px 8px 0; background: var(--encart); color: var(--doux);
     white-space: nowrap; align-self: stretch; display: flex; align-items: center;
   }
@@ -208,7 +213,7 @@
   .jeton {
     width: auto; flex: 0 0 auto; padding: 5px 11px; font-size: 13px;
     font-weight: 500; background: transparent; color: var(--texte);
-    border: 1px solid var(--bord); cursor: pointer;
+    border: 1px solid var(--bord-champ); cursor: pointer;
   }
   .jeton[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
   .coord-ligne { font-size: 13px; overflow-wrap: anywhere; color: var(--doux); }
@@ -222,7 +227,7 @@
   #resultats button {
     display: block; text-align: left; font-weight: 400; font-size: 13px;
     padding: 8px 10px; margin-top: 4px; background: var(--fond);
-    color: var(--texte); border: 1px solid var(--bord); border-radius: 8px;
+    color: var(--texte); border: 1px solid var(--bord-champ); border-radius: 8px;
     overflow-wrap: anywhere;
   }
   #resultats button:hover { border-color: var(--accent); }

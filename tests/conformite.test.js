@@ -193,6 +193,40 @@ test("aucune cle d'API ni secret dans le depot", () => {
   }
 });
 
+test("le contour des champs se voit, dans les deux themes", () => {
+  // WCAG 1.4.11 : un champ de saisie n'a que son contour pour se montrer, il
+  // lui faut 3:1 sur le fond. Releve en visite : 1,25:1 en clair, 1,36:1 en
+  // sombre, des champs qu'on devine plus qu'on ne les voit.
+  const luminance = (hex) => {
+    const [r, g, b] = hex.match(/[0-9a-f]{2}/gi).map((x) => parseInt(x, 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contraste = (a, b) => {
+    const [haut, bas] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (haut + 0.05) / (bas + 0.05);
+  };
+  const themes = [...html.matchAll(/:root\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.equal(themes.length, 2, "un theme clair et un theme sombre");
+  for (const theme of themes) {
+    const jeton = (nom) => (new RegExp(`--${nom}:\\s*(#[0-9a-f]{6})`, "i").exec(theme) || [])[1];
+    const bord = jeton("bord-champ");
+    assert.ok(bord, "chaque theme definit --bord-champ");
+    for (const fond of ["fond", "encart"]) {
+      const r = contraste(bord, jeton(fond));
+      assert.ok(r >= 3, `--bord-champ ${bord} sur --${fond} ${jeton(fond)} : ${r.toFixed(2)}:1`);
+    }
+  }
+  // Les champs, et les commandes du panneau qui n'ont pas de fond plein.
+  for (const regle of ["input, select, button", ".champ-unite span", "button.secondaire",
+                       ".jeton", "#resultats button"]) {
+    const echappee = regle.replace(/[.#]/g, "\\$&");
+    const bloc = new RegExp(`\\n\\s*${echappee} \\{[^}]*\\}`).exec(html);
+    assert.ok(bloc, `regle introuvable : ${regle}`);
+    assert.match(bloc[0], /border: 1px solid var\(--bord-champ\)/, regle);
+  }
+});
+
 test("les commandes de carte ne repassent pas sous le panneau", () => {
   const app = lit(join("js", "app.js"));
   // Les boutons natifs de Leaflet se placent en haut a gauche, exactement la

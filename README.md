@@ -109,12 +109,12 @@ Elle est trop petite pour porter une boucle de 10 km. `tests/fixtures/brest-oues
 
 ```bash
 npm run fixtures    # rejoue le Python d'origine et enregistre ses sorties
-npm test            # 159 tests
+npm test            # 160 tests
 ```
 
 Les fixtures sont produites en exécutant le vrai code Python, pas une réimplémentation. Le portage JavaScript est ensuite comparé à ces sorties : verdicts de praticabilité sur plusieurs dizaines de milliers de combinaisons de tags, géométrie sphérique sur 2000 tirages, classement des boucles candidates, et distances de bout en bout sur un réseau fabriqué — où les deux versions tombent au mètre près.
 
-Le reste de la batterie couvre la contraction du graphe, la réduction 2-cœur, l'A\* et sa pénalité, la validité du GPX produit, le dénivelé (un mode plat qui monte moins que le mode dénivelé sur un terrain connu, y compris sur une boucle courte, une cible approchée, un choix restreint aux boucles acceptables, un message qui dit quand le réglage ne change rien) et les propositions successives, la lecture des saisies (« 4,5 », « cinq », lien de partage abîmé), le chargement réel de l'interface et ses parcours (lien partagé, saisie refusée, résultat, annulation), et la conformité du site (aucun CDN, aucun traceur, politique de sécurité limitée aux services déclarés, attribution présente, avertissement affiché avec le résultat).
+Le reste de la batterie couvre la contraction du graphe, la réduction 2-cœur, l'A\* et sa pénalité, la validité du GPX produit, le dénivelé (un mode plat qui monte moins que le mode dénivelé sur un terrain connu, y compris sur une boucle courte, une cible approchée, un choix restreint aux boucles acceptables, un message qui dit quand le réglage ne change rien) et les propositions successives, la lecture des saisies (« 4,5 », « cinq », lien de partage abîmé), le chargement réel de l'interface et ses parcours (lien partagé, saisie refusée, résultat, annulation), et la conformité du site (aucun CDN, aucun traceur, politique de sécurité limitée aux services déclarés, attribution présente, avertissement affiché avec le résultat, contour des champs à 3:1 au moins sur le fond dans les deux thèmes).
 
 ## Vie privée
 
